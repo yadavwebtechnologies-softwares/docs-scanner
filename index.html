@@ -3,117 +3,173 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#ffffff">
   <title>Document Scanner</title>
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-  <header>
-    <h1>Document Scanner</h1>
-    <p class="subtitle">Scan · Annotate · Export as PDF</p>
-  </header>
+  <div class="app">
+    <header class="app-header">
+      <div class="app-header-inner">
+        <h1>Document Scanner</h1>
+        <p class="app-subtitle">Scan · Annotate · Export PDF</p>
+      </div>
+    </header>
 
-  <main>
-    <section id="start-screen" class="screen active">
-      <div class="mode-select">
-        <h2>Scan Mode</h2>
-        <div class="mode-buttons">
-          <button class="mode-btn active" data-mode="color">
-            <span class="mode-icon">🎨</span>
-            <span>Color</span>
-          </button>
-          <button class="mode-btn" data-mode="bw">
-            <span class="mode-icon">⬛</span>
-            <span>Black &amp; White</span>
-          </button>
+    <main class="app-main">
+      <!-- START SCREEN -->
+      <section id="start-screen" class="screen active">
+        <div class="start-inner">
+          <div class="mode-block">
+            <h2 class="block-title">Scan Mode</h2>
+            <div class="mode-switch" role="group">
+              <button class="mode-btn active" data-mode="color">
+                <span class="mode-emoji">🎨</span>
+                <span class="mode-label">Color</span>
+              </button>
+              <button class="mode-btn" data-mode="bw">
+                <span class="mode-emoji">⬛</span>
+                <span class="mode-label">Black &amp; White</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="start-actions">
+            <button id="btn-start-camera" class="btn btn-primary btn-lg">
+              <span class="btn-emoji">📷</span>
+              <span>Start Camera</span>
+            </button>
+            <label class="btn btn-secondary btn-lg">
+              <span class="btn-emoji">📁</span>
+              <span>Upload Document</span>
+              <input type="file" id="file-upload" accept="image/*" multiple hidden>
+            </label>
+          </div>
+
+          <p class="hint-text">
+            🔒 Everything runs locally in your browser. Nothing is uploaded or stored.
+          </p>
         </div>
-      </div>
+      </section>
 
-      <div class="action-buttons">
-        <button id="btn-start-camera" class="btn btn-primary">
-          <span>📷</span> Start Camera
-        </button>
-        <label class="btn btn-secondary">
-          <span>📁</span> Upload Document
-          <input type="file" id="file-upload" accept="image/*" multiple hidden>
-        </label>
-      </div>
-
-      <p class="hint">Photos are processed locally in your browser. Nothing is uploaded anywhere.</p>
-    </section>
-
-    <section id="camera-screen" class="screen">
-      <div class="camera-container">
-        <video id="camera-video" autoplay playsinline muted></video>
-      </div>
-      <div class="camera-controls">
-        <button id="btn-capture" class="btn btn-primary">📸 Capture</button>
-        <button id="btn-cancel-camera" class="btn btn-secondary">Cancel</button>
-      </div>
-    </section>
-
-    <section id="processing-screen" class="screen">
-      <div class="spinner"></div>
-      <p id="processing-message">Processing...</p>
-    </section>
-
-    <section id="pages-screen" class="screen">
-      <div class="pages-layout">
-        <div class="main-preview">
-          <div class="canvas-wrapper">
-            <canvas id="preview-canvas"></canvas>
-            <canvas id="annotation-canvas"></canvas>
+      <!-- CAMERA SCREEN -->
+      <section id="camera-screen" class="screen">
+        <div class="camera-layout">
+          <div class="camera-viewport">
+            <video id="camera-video" autoplay playsinline muted></video>
           </div>
-        </div>
-
-        <div class="annotation-tools">
-          <h3>Annotate</h3>
-          <div class="tool-buttons">
-            <button class="tool-btn active" data-tool="pen">✏️ Pen</button>
-            <button class="tool-btn" data-tool="highlight">🖍️ Highlight</button>
-            <button class="tool-btn" data-tool="text">📝 Text</button>
-          </div>
-          <div class="tool-buttons">
-            <button class="tool-btn" id="btn-undo-annotation">↶ Undo</button>
-            <button class="tool-btn" id="btn-clear-annotation">🗑️ Clear</button>
-          </div>
-          <div class="color-picker">
-            <label>Color:</label>
-            <input type="color" id="annotation-color" value="#e11d48">
+          <div class="camera-bar">
+            <button id="btn-cancel-camera" class="btn btn-secondary">Cancel</button>
+            <button id="btn-capture" class="btn btn-primary btn-capture">
+              <span class="capture-ring"></span>
+            </button>
+            <button id="btn-flip-camera" class="btn btn-secondary" title="Flip camera">🔄</button>
           </div>
         </div>
-      </div>
+      </section>
 
-      <div class="pages-strip">
-        <div id="page-thumbnails" class="thumbnails"></div>
-      </div>
+      <!-- PROCESSING SCREEN -->
+      <section id="processing-screen" class="screen">
+        <div class="processing-inner">
+          <div class="spinner"></div>
+          <p id="processing-message" class="processing-message">Processing...</p>
+        </div>
+      </section>
 
-      <div class="pages-actions">
-        <button id="btn-add-page" class="btn btn-secondary">➕ Add Page</button>
-        <button id="btn-export-pdf" class="btn btn-primary">📄 Export PDF</button>
-      </div>
-    </section>
+      <!-- PAGES / ANNOTATION SCREEN -->
+      <section id="pages-screen" class="screen">
+        <div class="pages-layout">
+          <!-- MAIN VIEWER -->
+          <div class="viewer-area">
+            <div class="viewer-stage">
+              <div class="canvas-stack" id="canvas-stack">
+                <canvas id="preview-canvas"></canvas>
+                <canvas id="annotation-canvas"></canvas>
+              </div>
+            </div>
+          </div>
 
-    <section id="export-screen" class="screen">
-      <div class="export-info">
-        <h2>PDF Ready</h2>
-        <p>Total pages: <strong id="export-page-count">0</strong></p>
-        <p>PDF size: <strong id="export-pdf-size">—</strong></p>
-        <p class="export-note">Lossless compression · Original pixel quality preserved</p>
-      </div>
-      <div class="export-actions">
-        <button id="btn-download-pdf" class="btn btn-primary">⬇️ Download PDF</button>
-        <button id="btn-new-session" class="btn btn-secondary">Start New Session</button>
-      </div>
-    </section>
-  </main>
+          <!-- SIDEBAR: TOOLS + THUMBS -->
+          <aside class="sidebar">
+            <div class="sidebar-section">
+              <h3 class="sidebar-title">Tools</h3>
+              <div class="tool-grid">
+                <button class="tool-btn active" data-tool="pen">
+                  <span>✏️</span><span>Pen</span>
+                </button>
+                <button class="tool-btn" data-tool="highlight">
+                  <span>🖍️</span><span>Highlight</span>
+                </button>
+                <button class="tool-btn" data-tool="text">
+                  <span>📝</span><span>Text</span>
+                </button>
+              </div>
+              <div class="tool-grid">
+                <button class="tool-btn" id="btn-undo-annotation">
+                  <span>↶</span><span>Undo</span>
+                </button>
+                <button class="tool-btn" id="btn-clear-annotation">
+                  <span>🗑️</span><span>Clear</span>
+                </button>
+              </div>
+              <div class="color-row">
+                <label for="annotation-color">Color</label>
+                <input type="color" id="annotation-color" value="#e11d48">
+              </div>
+            </div>
 
+            <div class="sidebar-section sidebar-thumbs">
+              <h3 class="sidebar-title">Pages</h3>
+              <div id="page-thumbnails" class="thumbnails"></div>
+            </div>
+
+            <div class="sidebar-actions">
+              <button id="btn-add-page" class="btn btn-secondary btn-full">
+                <span>➕</span><span>Add Page</span>
+              </button>
+              <button id="btn-export-pdf" class="btn btn-primary btn-full">
+                <span>📄</span><span>Export PDF</span>
+              </button>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- EXPORT SCREEN -->
+      <section id="export-screen" class="screen">
+        <div class="export-inner">
+          <div class="export-card">
+            <div class="export-icon">✅</div>
+            <h2>PDF Ready</h2>
+            <dl class="export-stats">
+              <dt>Pages</dt>
+              <dd id="export-page-count">0</dd>
+              <dt>Size</dt>
+              <dd id="export-pdf-size">—</dd>
+            </dl>
+            <p class="export-note">Lossless compression · Original pixel quality preserved</p>
+            <div class="export-actions">
+              <button id="btn-download-pdf" class="btn btn-primary btn-lg btn-full">
+                <span>⬇️</span><span>Download PDF</span>
+              </button>
+              <button id="btn-new-session" class="btn btn-secondary btn-full">
+                <span>🔄</span><span>Start New Session</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- TEXT MODAL -->
   <div id="text-modal" class="modal" hidden>
-    <div class="modal-content">
+    <div class="modal-card">
       <h3>Add Text</h3>
-      <input type="text" id="text-input" placeholder="Enter text..." maxlength="80">
+      <input type="text" id="text-input" placeholder="Type text..." maxlength="80" autocomplete="off">
       <div class="modal-actions">
-        <button id="btn-text-ok" class="btn btn-primary">Add</button>
         <button id="btn-text-cancel" class="btn btn-secondary">Cancel</button>
+        <button id="btn-text-ok" class="btn btn-primary">Add</button>
       </div>
     </div>
   </div>
