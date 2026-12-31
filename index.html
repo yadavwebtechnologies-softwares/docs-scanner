@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Document Scanner</title>
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header>
+    <h1>Document Scanner</h1>
+    <p class="subtitle">Scan · Annotate · Export as PDF</p>
+  </header>
+
+  <main>
+    <section id="start-screen" class="screen active">
+      <div class="mode-select">
+        <h2>Scan Mode</h2>
+        <div class="mode-buttons">
+          <button class="mode-btn active" data-mode="color">
+            <span class="mode-icon">🎨</span>
+            <span>Color</span>
+          </button>
+          <button class="mode-btn" data-mode="bw">
+            <span class="mode-icon">⬛</span>
+            <span>Black &amp; White</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="action-buttons">
+        <button id="btn-start-camera" class="btn btn-primary">
+          <span>📷</span> Start Camera
+        </button>
+        <label class="btn btn-secondary">
+          <span>📁</span> Upload Document
+          <input type="file" id="file-upload" accept="image/*" multiple hidden>
+        </label>
+      </div>
+
+      <p class="hint">Photos are processed locally in your browser. Nothing is uploaded anywhere.</p>
+    </section>
+
+    <section id="camera-screen" class="screen">
+      <div class="camera-container">
+        <video id="camera-video" autoplay playsinline muted></video>
+      </div>
+      <div class="camera-controls">
+        <button id="btn-capture" class="btn btn-primary">📸 Capture</button>
+        <button id="btn-cancel-camera" class="btn btn-secondary">Cancel</button>
+      </div>
+    </section>
+
+    <section id="processing-screen" class="screen">
+      <div class="spinner"></div>
+      <p id="processing-message">Processing...</p>
+    </section>
+
+    <section id="pages-screen" class="screen">
+      <div class="pages-layout">
+        <div class="main-preview">
+          <div class="canvas-wrapper">
+            <canvas id="preview-canvas"></canvas>
+            <canvas id="annotation-canvas"></canvas>
+          </div>
+        </div>
+
+        <div class="annotation-tools">
+          <h3>Annotate</h3>
+          <div class="tool-buttons">
+            <button class="tool-btn active" data-tool="pen">✏️ Pen</button>
+            <button class="tool-btn" data-tool="highlight">🖍️ Highlight</button>
+            <button class="tool-btn" data-tool="text">📝 Text</button>
+          </div>
+          <div class="tool-buttons">
+            <button class="tool-btn" id="btn-undo-annotation">↶ Undo</button>
+            <button class="tool-btn" id="btn-clear-annotation">🗑️ Clear</button>
+          </div>
+          <div class="color-picker">
+            <label>Color:</label>
+            <input type="color" id="annotation-color" value="#e11d48">
+          </div>
+        </div>
+      </div>
+
+      <div class="pages-strip">
+        <div id="page-thumbnails" class="thumbnails"></div>
+      </div>
+
+      <div class="pages-actions">
+        <button id="btn-add-page" class="btn btn-secondary">➕ Add Page</button>
+        <button id="btn-export-pdf" class="btn btn-primary">📄 Export PDF</button>
+      </div>
+    </section>
+
+    <section id="export-screen" class="screen">
+      <div class="export-info">
+        <h2>PDF Ready</h2>
+        <p>Total pages: <strong id="export-page-count">0</strong></p>
+        <p>PDF size: <strong id="export-pdf-size">—</strong></p>
+        <p class="export-note">Lossless compression · Original pixel quality preserved</p>
+      </div>
+      <div class="export-actions">
+        <button id="btn-download-pdf" class="btn btn-primary">⬇️ Download PDF</button>
+        <button id="btn-new-session" class="btn btn-secondary">Start New Session</button>
+      </div>
+    </section>
+  </main>
+
+  <div id="text-modal" class="modal" hidden>
+    <div class="modal-content">
+      <h3>Add Text</h3>
+      <input type="text" id="text-input" placeholder="Enter text..." maxlength="80">
+      <div class="modal-actions">
+        <button id="btn-text-ok" class="btn btn-primary">Add</button>
+        <button id="btn-text-cancel" class="btn btn-secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+  <script type="module" src="js/script.js"></script>
+</body>
+</html>
