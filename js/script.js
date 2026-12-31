@@ -1,6 +1,5 @@
 import { $, $$, showScreen, formatBytes, uid, loadImage } from './utils.js';
 import { startCamera, stopCamera, captureFrame } from './camera.js';
-import { loadOpenCV, detectDocumentA4, warpToA4 } from './document-detection.js';
 import { processColor, processBlackWhite } from './image-processing.js';
 import { AnnotationLayer } from './annotation.js';
 import { buildA4Pdf, downloadBlob } from './pdf-export.js';
@@ -13,7 +12,7 @@ const state = {
   pdfBlob: null,
 };
 
-// ----- Start screen -----
+/* ---------- Mode selector ---------- */
 $$('.mode-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     $$('.mode-btn').forEach((b) => b.classList.remove('active'));
@@ -22,11 +21,11 @@ $$('.mode-btn').forEach((btn) => {
   });
 });
 
+/* ---------- Camera ---------- */
 $('#btn-start-camera').addEventListener('click', async () => {
   try {
     showScreen('camera-screen');
     await startCamera($('#camera-video'));
-    loadOpenCV().catch(() => {});
   } catch (e) {
     alert(`Camera error: ${e.message}\n\nYou can use Upload Document instead.`);
     showScreen('start-screen');
@@ -42,12 +41,22 @@ $('#btn-capture').addEventListener('click', async () => {
   try {
     const frame = captureFrame($('#camera-video'));
     stopCamera();
-    await handleNewPage(frame);
+    await processSource(frame);
   } catch (e) {
     alert(`Capture failed: ${e.message}`);
   }
 });
 
+$('#btn-flip-camera').addEventListener('click', async () => {
+  stopCamera();
+  try {
+    await startCamera($('#camera-video'), { facingMode: 'user' });
+  } catch (e) {
+    alert(`Camera flip failed: ${e.message}`);
+  }
+});
+
+/* ---------- Upload ---------- */
 $('#file-upload').addEventListener('change', async (e) => {
   const files = Array.from(e.target.files || []);
   if (!files.length) return;
@@ -59,40 +68,40 @@ $('#file-upload').addEventListener('change', async (e) => {
       canvas.width = img.naturalWidth;
       canvas.height = img.naturalHeight;
       canvas.getContext('2d').drawImage(img, 0, 0);
-      await handleNewPage(canvas);
       URL.revokeObjectURL(url);
+      await processSource(canvas);
     } catch (err) {
       console.error('Upload failed:', file.name, err);
+      alert(`Could not load ${file.name}: ${err.message}`);
     }
   }
   e.target.value = '';
 });
 
-async function handleNewPage(sourceCanvas) {
+/* ---------- Processing pipeline (no edge detection) ---------- */
+async function processSource(sourceCanvas) {
   showScreen('processing-screen');
-  $('#processing-message').textContent = 'Detecting document edges...';
+  $('#processing-message').textContent =
+    state.scanMode === 'color' ? 'Enhancing color...' : 'Converting to black & white...';
+
+  // Yield to let the spinner paint before heavy work starts
+  await new Promise((r) => setTimeout(r, 30));
 
   try {
-    const { corners } = await detectDocumentA4(sourceCanvas);
-    $('#processing-message').textContent = 'Correcting perspective...';
-    const warped = await warpToA4(sourceCanvas, corners);
-
-    $('#processing-message').textContent =
-      state.scanMode === 'color' ? 'Enhancing color...' : 'Converting to black & white...';
     const processed = state.scanMode === 'color'
-      ? processColor(warped)
-      : processBlackWhite(warped);
-
+      ? processColor(sourceCanvas)
+      : processBlackWhite(sourceCanvas);
     addPage(processed);
     showScreen('pages-screen');
     renderPagesUI();
   } catch (e) {
     console.error('Processing failed:', e);
-    alert(`Could not detect document:\n${e.message}\n\nTry a clearer photo with visible paper edges.`);
+    alert(`Processing failed:\n${e.message}`);
     showScreen('start-screen');
   }
 }
 
+/* ---------- Page list ---------- */
 function addPage(masterCanvas) {
   const id = uid();
   state.pages.push({ id, masterCanvas, strokes: [], annotationLayer: null });
@@ -105,13 +114,11 @@ function renderPagesUI() {
   const active = state.pages.find((p) => p.id === state.activePageId) || state.pages[0];
   state.activePageId = active.id;
 
-  // Preview
   const preview = $('#preview-canvas');
   preview.width = active.masterCanvas.width;
   preview.height = active.masterCanvas.height;
   preview.getContext('2d').drawImage(active.masterCanvas, 0, 0);
 
-  // Annotation canvas
   const annCanvas = $('#annotation-canvas');
   annCanvas.width = active.masterCanvas.width;
   annCanvas.height = active.masterCanvas.height;
@@ -138,6 +145,7 @@ function renderThumbnails() {
   state.pages.forEach((page) => {
     const thumb = document.createElement('div');
     thumb.className = 'thumbnail' + (page.id === state.activePageId ? ' active' : '');
+
     const img = document.createElement('img');
     img.alt = 'Page';
     img.src = page.masterCanvas.toDataURL('image/jpeg', 0.5);
@@ -151,6 +159,7 @@ function renderThumbnails() {
       rm.onclick = (e) => { e.stopPropagation(); removePage(page.id); };
       thumb.appendChild(rm);
     }
+
     thumb.onclick = () => { state.activePageId = page.id; renderPagesUI(); };
     container.appendChild(thumb);
   });
@@ -164,6 +173,7 @@ function removePage(id) {
   renderPagesUI();
 }
 
+/* ---------- Annotation controls ---------- */
 function getActiveTool() {
   return $('.tool-btn.active')?.dataset.tool || 'pen';
 }
@@ -188,6 +198,7 @@ $('#btn-clear-annotation').addEventListener('click', () => {
   if (state.annotationLayer) state.annotationLayer.clear();
 });
 
+/* ---------- Text modal ---------- */
 let pendingTextPos = null;
 
 function handleTextAnnotation({ x, y }) {
@@ -216,10 +227,12 @@ $('#text-input').addEventListener('keydown', (e) => {
   if (e.key === 'Escape') $('#btn-text-cancel').click();
 });
 
+/* ---------- Navigation ---------- */
 $('#btn-add-page').addEventListener('click', () => {
   showScreen('start-screen');
 });
 
+/* ---------- PDF export ---------- */
 $('#btn-export-pdf').addEventListener('click', async () => {
   showScreen('processing-screen');
   $('#processing-message').textContent = 'Generating PDF...';
@@ -258,10 +271,12 @@ $('#btn-new-session').addEventListener('click', () => {
   showScreen('start-screen');
 });
 
+/* ---------- Keyboard shortcuts ---------- */
 document.addEventListener('keydown', (e) => {
   if ($('#pages-screen').classList.contains('active')) {
-    if (e.ctrlKey && e.key === 'z') { e.preventDefault(); $('#btn-undo-annotation').click(); }
+    if ((e.ctrlKey || e.metaKey) && e.key === 'z') {
+      e.preventDefault();
+      $('#btn-undo-annotation').click();
+    }
   }
 });
-
-loadOpenCV().catch(() => console.warn('OpenCV preload failed — will retry on first scan'));
