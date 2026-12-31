@@ -1,100 +1,294 @@
 
 /* ==========================================
    DOCS SCANNER
-   Background Scanning Worker
-   Keeps Main UI Thread Responsive
+   Robust Background Scanning Worker
+   OpenCV + A4 Detection + Image Processing
    ========================================== */
 
 "use strict";
 
-const OPENCV_URL =
-    "https://docs.opencv.org/4.x/opencv.js";
+
+/* ==========================================
+   1. OPENCV CONFIGURATION
+   ========================================== */
+
+// Pin a known OpenCV version instead of using
+// the automatically changing 4.x endpoint.
+
+const OPENCV_JS_URL =
+    "https://docs.opencv.org/4.10.0/opencv.js";
+
+const OPENCV_BASE_URL =
+    new URL(".", OPENCV_JS_URL).href;
+
+const MAX_DETECTION_SIZE = 1400;
+
+const MAX_IMAGE_PIXELS = 60000000;
+
+const MIN_DOCUMENT_AREA = 0.12;
+
+const MIN_CONFIDENCE = 0.40;
+
+const OPENCV_TIMEOUT = 60000;
 
 let cvPromise = null;
+let cvAPI = null;
 
 
-/* ---------- 1. LOAD OPENCV IN WORKER ---------- */
+/* ==========================================
+   2. PROGRESS REPORTING
+   ========================================== */
 
-function loadOpenCV() {
+let currentJobId = null;
 
-    if (self.cv && self.cv.Mat) {
-        return Promise.resolve(self.cv);
-    }
+function reportProgress(stage, message) {
 
-    if (cvPromise) return cvPromise;
+    self.postMessage({
+        type: "progress",
+        id: currentJobId,
+        stage,
+        message
+    });
 
-    cvPromise = new Promise((resolve, reject) => {
+}
 
-        let timer;
-        let timeout;
 
-        const previousModule = self.Module || {};
+/* ==========================================
+   3. OPENCV INITIALIZATION
+   ========================================== */
 
-        function finish(error) {
+function waitForOpenCV(moduleConfig, timeoutMs) {
 
-            clearInterval(timer);
-            clearTimeout(timeout);
+    return new Promise((resolve, reject) => {
 
-            if (error) {
-                reject(error);
-            } else {
-                resolve(self.cv);
+        const started = Date.now();
+
+        let finished = false;
+
+        const timer = setInterval(() => {
+
+            if (finished) return;
+
+            if (moduleConfig.__loadError) {
+
+                finish(
+                    new Error(moduleConfig.__loadError)
+                );
+
+                return;
             }
-        }
 
-        self.Module = {
-            ...previousModule,
+            const candidate = self.cv;
 
-            onRuntimeInitialized() {
+            if (candidate && candidate.Mat) {
 
-                if (
-                    typeof previousModule.onRuntimeInitialized === "function"
-                ) {
-                    previousModule.onRuntimeInitialized();
-                }
+                finish(null, candidate);
 
-                if (self.cv && self.cv.Mat) {
-                    finish();
-                }
+                return;
             }
-        };
 
-        try {
+            if (Date.now() - started > timeoutMs) {
 
-            importScripts(OPENCV_URL);
+                finish(
+                    new Error(
+                        "OpenCV WASM initialization timed out. Check OpenCV JavaScript and WASM network loading."
+                    )
+                );
 
-        } catch (error) {
-
-            finish(
-                new Error("Unable to load OpenCV in scanning worker.")
-            );
-
-            return;
-        }
-
-        timer = setInterval(() => {
-
-            if (self.cv && self.cv.Mat) {
-                finish();
             }
 
         }, 100);
 
-        timeout = setTimeout(() => {
+        function finish(error, api) {
 
-            finish(
-                new Error("OpenCV worker initialization timed out.")
-            );
+            if (finished) return;
 
-        }, 45000);
+            finished = true;
+
+            clearInterval(timer);
+
+            if (error) {
+                reject(error);
+            } else {
+                resolve(api);
+            }
+
+        }
 
     });
 
-    return cvPromise;
 }
 
 
-/* ---------- 2. CORNER UTILITIES ---------- */
+async function loadOpenCV() {
+
+    if (cvAPI && cvAPI.Mat) {
+        return cvAPI;
+    }
+
+    if (cvPromise) {
+        return cvPromise;
+    }
+
+    cvPromise = (async () => {
+
+        const moduleConfig = {
+            locateFile(path) {
+
+                // Resolve separately hosted WASM files
+                // relative to the pinned OpenCV release.
+
+                if (/^https?:\/\//i.test(path)) {
+                    return path;
+                }
+
+                return new URL(
+                    path,
+                    OPENCV_BASE_URL
+                ).href;
+            },
+
+            print(message) {
+                console.log("[OpenCV]", message);
+            },
+
+            printErr(message) {
+                console.error("[OpenCV]", message);
+            },
+
+            onRuntimeInitialized() {
+
+                console.log(
+                    "OpenCV runtime initialized in Worker."
+                );
+
+            },
+
+            onAbort(reason) {
+
+                moduleConfig.__loadError =
+                    `OpenCV aborted: ${reason}`;
+            }
+        };
+
+        // Emscripten reads Module from the worker global.
+        self.Module = moduleConfig;
+
+        reportProgress(
+            "loading",
+            "Loading OpenCV image-processing engine..."
+        );
+
+        try {
+
+            // Import classic script. This must not be
+            // changed to a module Worker.
+
+            importScripts(OPENCV_JS_URL);
+
+        } catch (error) {
+
+            throw new Error(
+                `Unable to download OpenCV.js: ${error.message}`
+            );
+
+        }
+
+        let candidate = self.cv;
+
+        if (!candidate) {
+            throw new Error(
+                "OpenCV script loaded but cv was not created."
+            );
+        }
+
+        /*
+         * Handle different OpenCV builds:
+         * 1. Factory function.
+         * 2. Promise-based factory.
+         * 3. Direct cv API object.
+         */
+
+        if (typeof candidate === "function" && !candidate.Mat) {
+
+            reportProgress(
+                "loading",
+                "Initializing OpenCV runtime..."
+            );
+
+            const initialized = candidate(moduleConfig);
+
+            if (
+                initialized &&
+                typeof initialized.then === "function"
+            ) {
+
+                candidate = await initialized;
+
+            } else if (
+                initialized &&
+                initialized.Mat
+            ) {
+
+                candidate = initialized;
+
+            }
+
+        }
+
+        if (
+            candidate &&
+            typeof candidate.then === "function"
+        ) {
+
+            candidate = await candidate;
+
+        }
+
+        if (candidate && candidate.Mat) {
+
+            cvAPI = candidate;
+
+            self.cv = candidate;
+
+            return cvAPI;
+
+        }
+
+        // Some builds expose the API only after
+        // asynchronous WebAssembly initialization.
+
+        cvAPI = await waitForOpenCV(
+            moduleConfig,
+            OPENCV_TIMEOUT
+        );
+
+        self.cv = cvAPI;
+
+        return cvAPI;
+
+    })();
+
+    try {
+
+        return await cvPromise;
+
+    } catch (error) {
+
+        cvPromise = null;
+
+        cvAPI = null;
+
+        throw error;
+
+    }
+
+}
+
+
+/* ==========================================
+   4. DISTANCE
+   ========================================== */
 
 function distance(a, b) {
 
@@ -106,27 +300,45 @@ function distance(a, b) {
 }
 
 
+/* ==========================================
+   5. ORDER FOUR CORNERS
+   ========================================== */
+
 function orderCorners(points) {
 
-    return [
-        points.reduce((a, b) =>
+    const topLeft = points.reduce(
+        (a, b) =>
             a.x + a.y < b.x + b.y ? a : b
-        ),
+    );
 
-        points.reduce((a, b) =>
-            a.x - a.y > b.x - b.y ? a : b
-        ),
-
-        points.reduce((a, b) =>
+    const bottomRight = points.reduce(
+        (a, b) =>
             a.x + a.y > b.x + b.y ? a : b
-        ),
+    );
 
-        points.reduce((a, b) =>
+    const topRight = points.reduce(
+        (a, b) =>
+            a.x - a.y > b.x - b.y ? a : b
+    );
+
+    const bottomLeft = points.reduce(
+        (a, b) =>
             a.x - a.y < b.x - b.y ? a : b
-        )
+    );
+
+    return [
+        topLeft,
+        topRight,
+        bottomRight,
+        bottomLeft
     ];
+
 }
 
+
+/* ==========================================
+   6. POLYGON AREA
+   ========================================== */
 
 function polygonArea(points) {
 
@@ -143,12 +355,17 @@ function polygonArea(points) {
     }
 
     return Math.abs(area / 2);
+
 }
 
 
+/* ==========================================
+   7. RECTANGLE SCORE
+   ========================================== */
+
 function rectangleScore(points) {
 
-    let error = 0;
+    let totalError = 0;
 
     for (let i = 0; i < 4; i++) {
 
@@ -163,7 +380,8 @@ function rectangleScore(points) {
         const by = next.y - current.y;
 
         const denominator =
-            Math.hypot(ax, ay) * Math.hypot(bx, by);
+            Math.hypot(ax, ay) *
+            Math.hypot(bx, by);
 
         if (!denominator) return 0;
 
@@ -175,7 +393,7 @@ function rectangleScore(points) {
             )
         );
 
-        error += Math.abs(
+        totalError += Math.abs(
             Math.acos(cosine) - Math.PI / 2
         );
 
@@ -183,16 +401,85 @@ function rectangleScore(points) {
 
     return Math.max(
         0,
-        1 - error / Math.PI
+        1 - totalError / (Math.PI / 2)
     );
+
 }
 
 
-/* ---------- 3. DOCUMENT DETECTION ---------- */
+/* ==========================================
+   8. A4 ASPECT SCORE
+   ========================================== */
+
+function aspectRatioScore(points) {
+
+    const width = (
+        distance(points[0], points[1]) +
+        distance(points[3], points[2])
+    ) / 2;
+
+    const height = (
+        distance(points[0], points[3]) +
+        distance(points[1], points[2])
+    ) / 2;
+
+    if (!width || !height) return 0;
+
+    const ratio = Math.min(
+        width / height,
+        height / width
+    );
+
+    const a4Ratio = 210 / 297;
+
+    return Math.exp(
+        -Math.abs(Math.log(ratio / a4Ratio)) * 1.4
+    );
+
+}
+
+
+/* ==========================================
+   9. CANVAS TO OPENCV MAT
+   ========================================== */
+
+function canvasToMat(cv, canvas) {
+
+    const context = canvas.getContext("2d", {
+        willReadFrequently: true
+    });
+
+    if (!context) {
+        throw new Error("Canvas image context unavailable.");
+    }
+
+    const imageData = context.getImageData(
+        0,
+        0,
+        canvas.width,
+        canvas.height
+    );
+
+    const mat = new cv.Mat(
+        canvas.height,
+        canvas.width,
+        cv.CV_8UC4
+    );
+
+    mat.data.set(imageData.data);
+
+    return mat;
+
+}
+
+
+/* ==========================================
+   10. DOCUMENT DETECTION
+   ========================================== */
 
 function detectDocument(cv, canvas) {
 
-    const source = cv.imread(canvas);
+    const source = canvasToMat(cv, canvas);
 
     const gray = new cv.Mat();
     const blurred = new cv.Mat();
@@ -247,14 +534,28 @@ function detectDocument(cv, canvas) {
         const totalArea =
             canvas.width * canvas.height;
 
-        for (let i = 0; i < contours.size(); i++) {
+        for (
+            let i = 0;
+            i < contours.size();
+            i++
+        ) {
 
             const contour = contours.get(i);
 
             try {
 
-                const perimeter =
-                    cv.arcLength(contour, true);
+                const area = Math.abs(
+                    cv.contourArea(contour)
+                );
+
+                if (area / totalArea < MIN_DOCUMENT_AREA) {
+                    continue;
+                }
+
+                const perimeter = cv.arcLength(
+                    contour,
+                    true
+                );
 
                 const approximation = new cv.Mat();
 
@@ -263,7 +564,7 @@ function detectDocument(cv, canvas) {
                     cv.approxPolyDP(
                         contour,
                         approximation,
-                        perimeter * 0.02,
+                        0.02 * perimeter,
                         true
                     );
 
@@ -274,64 +575,67 @@ function detectDocument(cv, canvas) {
                         continue;
                     }
 
-                    const points = [];
+                    const rawPoints = [];
 
                     for (let j = 0; j < 4; j++) {
 
-                        points.push({
+                        rawPoints.push({
                             x: approximation.data32S[j * 2],
                             y: approximation.data32S[j * 2 + 1]
                         });
 
                     }
 
-                    const corners = orderCorners(points);
+                    const corners = orderCorners(rawPoints);
 
-                    const area = polygonArea(corners);
-
-                    const areaRatio = area / totalArea;
-
-                    if (areaRatio < 0.12) continue;
-
-                    const width = (
-                        distance(corners[0], corners[1]) +
-                        distance(corners[3], corners[2])
-                    ) / 2;
-
-                    const height = (
-                        distance(corners[0], corners[3]) +
-                        distance(corners[1], corners[2])
-                    ) / 2;
-
-                    if (!width || !height) continue;
-
-                    const ratio = Math.min(
-                        width / height,
-                        height / width
+                    const xMin = Math.min(
+                        ...corners.map(p => p.x)
                     );
 
-                    const aspectScore = Math.exp(
-                        -Math.abs(Math.log(ratio / (210 / 297)))
+                    const yMin = Math.min(
+                        ...corners.map(p => p.y)
                     );
 
-                    const angle = rectangleScore(corners);
+                    const xMax = Math.max(
+                        ...corners.map(p => p.x)
+                    );
+
+                    const yMax = Math.max(
+                        ...corners.map(p => p.y)
+                    );
+
+                    const margin = Math.min(
+                        xMin,
+                        yMin,
+                        canvas.width - xMax,
+                        canvas.height - yMax
+                    );
+
+                    // Reject a contour that represents
+                    // the outer camera image itself.
+
+                    if (margin < 2) continue;
+
+                    const aspect = aspectRatioScore(corners);
+
+                    const angles = rectangleScore(corners);
 
                     const areaScore = Math.min(
                         1,
-                        areaRatio / 0.65
+                        area / (totalArea * 0.65)
                     );
 
                     const confidence =
                         areaScore * 0.45 +
-                        angle * 0.35 +
-                        aspectScore * 0.20;
+                        angles * 0.35 +
+                        aspect * 0.20;
 
                     candidates.push({
                         corners,
                         area,
                         confidence,
-                        width,
-                        height
+                        aspect,
+                        angles
                     });
 
                 } finally {
@@ -354,13 +658,27 @@ function detectDocument(cv, canvas) {
 
         const best = candidates[0];
 
-        if (!best || best.confidence < 0.45) {
+        if (
+            !best ||
+            best.confidence < MIN_CONFIDENCE
+        ) {
             return null;
         }
 
+        const width = (
+            distance(best.corners[0], best.corners[1]) +
+            distance(best.corners[3], best.corners[2])
+        ) / 2;
+
+        const height = (
+            distance(best.corners[0], best.corners[3]) +
+            distance(best.corners[1], best.corners[2])
+        ) / 2;
+
         return {
-            ...best,
-            orientation: best.width > best.height
+            corners: best.corners,
+            confidence: best.confidence,
+            orientation: width > height
                 ? "landscape"
                 : "portrait"
         };
@@ -376,44 +694,84 @@ function detectDocument(cv, canvas) {
         kernel.delete();
 
     }
+
 }
 
 
-/* ---------- 4. PERSPECTIVE CORRECTION ---------- */
+/* ==========================================
+   11. A4 OUTPUT DIMENSIONS
+   ========================================== */
+
+function getA4Dimensions(corners, orientation) {
+
+    const width = (
+        distance(corners[0], corners[1]) +
+        distance(corners[3], corners[2])
+    ) / 2;
+
+    const height = (
+        distance(corners[0], corners[3]) +
+        distance(corners[1], corners[2])
+    ) / 2;
+
+    // Preserve the detected long-edge resolution.
+    // Fit the other dimension to the exact A4 ratio.
+
+    if (orientation === "landscape") {
+
+        const outputWidth = Math.round(
+            Math.max(width, height)
+        );
+
+        return {
+            width: outputWidth,
+            height: Math.round(outputWidth * 210 / 297)
+        };
+
+    }
+
+    const outputHeight = Math.round(
+        Math.max(width, height)
+    );
+
+    return {
+        width: Math.round(outputHeight * 210 / 297),
+        height: outputHeight
+    };
+
+}
+
+
+/* ==========================================
+   12. PERSPECTIVE CORRECTION
+   ========================================== */
 
 function correctPerspective(cv, source, detection) {
 
-    const points = detection.corners;
+    const dimensions = getA4Dimensions(
+        detection.corners,
+        detection.orientation
+    );
 
-    let width = Math.round(Math.max(
-        distance(points[0], points[1]),
-        distance(points[3], points[2])
-    ));
+    const width = dimensions.width;
+    const height = dimensions.height;
 
-    let height = Math.round(Math.max(
-        distance(points[0], points[3]),
-        distance(points[1], points[2])
-    ));
-
-    if (width <= 0 || height <= 0) {
-        throw new Error("Invalid document dimensions.");
-    }
-
-    const orientation = width > height
-        ? "landscape"
-        : "portrait";
-
-    // Protect the browser from extreme allocations.
-    // Never silently reduce image resolution.
-    if (Math.max(width, height) > 12000 ||
-        width * height > 80_000_000) {
+    if (
+        width <= 0 ||
+        height <= 0 ||
+        width * height > MAX_IMAGE_PIXELS
+    ) {
         throw new Error(
-            "Image is too large to process safely. Please use a lower-resolution capture."
+            "Document resolution exceeds the safe processing limit."
         );
     }
 
+    const points = detection.corners;
+
     const sourcePoints = cv.matFromArray(
-        4, 1, cv.CV_32FC2,
+        4,
+        1,
+        cv.CV_32FC2,
         [
             points[0].x, points[0].y,
             points[1].x, points[1].y,
@@ -423,7 +781,9 @@ function correctPerspective(cv, source, detection) {
     );
 
     const destinationPoints = cv.matFromArray(
-        4, 1, cv.CV_32FC2,
+        4,
+        1,
+        cv.CV_32FC2,
         [
             0, 0,
             width - 1, 0,
@@ -432,14 +792,15 @@ function correctPerspective(cv, source, detection) {
         ]
     );
 
-    const transform = cv.getPerspectiveTransform(
-        sourcePoints,
-        destinationPoints
-    );
-
+    let transform;
     const output = new cv.Mat();
 
     try {
+
+        transform = cv.getPerspectiveTransform(
+            sourcePoints,
+            destinationPoints
+        );
 
         cv.warpPerspective(
             source,
@@ -455,140 +816,165 @@ function correctPerspective(cv, source, detection) {
             image: output,
             width,
             height,
-            orientation
+            orientation: detection.orientation
         };
 
     } catch (error) {
 
         output.delete();
+
         throw error;
 
     } finally {
 
         sourcePoints.delete();
         destinationPoints.delete();
-        transform.delete();
+
+        if (transform) {
+            transform.delete();
+        }
 
     }
+
 }
 
 
-/* ---------- 5. IMAGE PROCESSING ---------- */
+/* ==========================================
+   13. COLOR PROCESSING
+   ========================================== */
 
-function processImage(cv, source, mode) {
+function processColor(cv, source) {
 
-    if (mode === "color") {
+    const output = new cv.Mat();
 
-        const output = new cv.Mat();
+    try {
 
-        try {
+        cv.convertScaleAbs(
+            source,
+            output,
+            1.03,
+            0
+        );
 
-            cv.convertScaleAbs(
-                source,
-                output,
-                1.03,
-                0
-            );
+        return output;
 
-            return output;
+    } catch (error) {
 
-        } catch (error) {
+        output.delete();
 
-            output.delete();
-            throw error;
+        throw error;
 
-        }
     }
 
-    if (mode === "bw") {
-
-        const gray = new cv.Mat();
-        const blurred = new cv.Mat();
-        const binary = new cv.Mat();
-        const output = new cv.Mat();
-
-        try {
-
-            cv.cvtColor(
-                source,
-                gray,
-                cv.COLOR_RGBA2GRAY
-            );
-
-            cv.GaussianBlur(
-                gray,
-                blurred,
-                new cv.Size(3, 3),
-                0
-            );
-
-            let blockSize = Math.min(
-                35,
-                Math.min(gray.cols, gray.rows)
-            );
-
-            if (blockSize % 2 === 0) {
-                blockSize--;
-            }
-
-            blockSize = Math.max(3, blockSize);
-
-            cv.adaptiveThreshold(
-                blurred,
-                binary,
-                255,
-                cv.ADAPTIVE_THRESH_GAUSSIAN_C,
-                cv.THRESH_BINARY,
-                blockSize,
-                10
-            );
-
-            cv.cvtColor(
-                binary,
-                output,
-                cv.COLOR_GRAY2RGBA
-            );
-
-            return output;
-
-        } catch (error) {
-
-            output.delete();
-            throw error;
-
-        } finally {
-
-            gray.delete();
-            blurred.delete();
-            binary.delete();
-
-        }
-    }
-
-    throw new Error("Unsupported scan mode.");
 }
 
 
-/* ---------- 6. PROCESS DOCUMENT ---------- */
+/* ==========================================
+   14. BLACK & WHITE PROCESSING
+   ========================================== */
 
-async function scanDocument(blob, mode) {
+function processBlackAndWhite(cv, source) {
 
-    if (!(blob instanceof Blob)) {
-        throw new Error("Invalid image received by worker.");
+    const gray = new cv.Mat();
+    const blurred = new cv.Mat();
+    const binary = new cv.Mat();
+    const output = new cv.Mat();
+
+    try {
+
+        cv.cvtColor(
+            source,
+            gray,
+            cv.COLOR_RGBA2GRAY
+        );
+
+        cv.GaussianBlur(
+            gray,
+            blurred,
+            new cv.Size(3, 3),
+            0
+        );
+
+        const minimumDimension = Math.min(
+            gray.cols,
+            gray.rows
+        );
+
+        let blockSize = Math.min(
+            35,
+            minimumDimension
+        );
+
+        if (blockSize % 2 === 0) {
+            blockSize--;
+        }
+
+        blockSize = Math.max(3, blockSize);
+
+        cv.adaptiveThreshold(
+            blurred,
+            binary,
+            255,
+            cv.ADAPTIVE_THRESH_GAUSSIAN_C,
+            cv.THRESH_BINARY,
+            blockSize,
+            10
+        );
+
+        cv.cvtColor(
+            binary,
+            output,
+            cv.COLOR_GRAY2RGBA
+        );
+
+        return output;
+
+    } catch (error) {
+
+        output.delete();
+
+        throw error;
+
+    } finally {
+
+        gray.delete();
+        blurred.delete();
+        binary.delete();
+
     }
 
-    const cv = await loadOpenCV();
+}
+
+
+/* ==========================================
+   15. PROCESS DOCUMENT IMAGE
+   ========================================== */
+
+async function processDocument(blob, mode) {
 
     let bitmap;
+    let cv;
+
     let detectionCanvas;
     let sourceCanvas;
 
-    let detectionResult;
     let sourceMat;
-    let corrected;
-    let processed;
+    let correctedMat;
+    let processedMat;
 
     try {
+
+        reportProgress(
+            "loading",
+            "Initializing image-processing engine..."
+        );
+
+        cv = await loadOpenCV();
+
+        reportProgress(
+            "reading",
+            "Reading document image..."
+        );
 
         bitmap = await createImageBitmap(blob, {
             imageOrientation: "from-image"
@@ -597,17 +983,27 @@ async function scanDocument(blob, mode) {
         const originalWidth = bitmap.width;
         const originalHeight = bitmap.height;
 
-        // Small image only for detection.
-        // Final processing retains source resolution.
+        if (
+            originalWidth * originalHeight >
+            MAX_IMAGE_PIXELS
+        ) {
+            throw new Error(
+                "Image exceeds the maximum supported pixel count."
+            );
+        }
 
-        const scale = Math.min(
+        // Reduced working image only for detection.
+        // Final scan uses original source resolution.
+
+        const detectionScale = Math.min(
             1,
-            1400 / Math.max(originalWidth, originalHeight)
+            MAX_DETECTION_SIZE /
+            Math.max(originalWidth, originalHeight)
         );
 
         detectionCanvas = new OffscreenCanvas(
-            Math.max(1, Math.round(originalWidth * scale)),
-            Math.max(1, Math.round(originalHeight * scale))
+            Math.max(1, Math.round(originalWidth * detectionScale)),
+            Math.max(1, Math.round(originalHeight * detectionScale))
         );
 
         const detectionContext =
@@ -621,32 +1017,41 @@ async function scanDocument(blob, mode) {
             detectionCanvas.height
         );
 
-        postMessage({
-            type: "progress",
-            stage: "detecting",
-            message: "Detecting document boundaries..."
-        });
+        reportProgress(
+            "detecting",
+            "Detecting A4 paper boundaries..."
+        );
 
-        detectionResult = detectDocument(
+        const detected = detectDocument(
             cv,
             detectionCanvas
         );
 
-        if (!detectionResult) {
+        if (!detected) {
+
             throw new Error(
-                "A4 paper not detected. Place the complete paper on a contrasting background and try again."
+                "A4 document not detected. Place the complete paper against a contrasting background."
             );
+
         }
 
-        // Restore corner coordinates to original resolution.
+        // Convert detection coordinates to original dimensions.
 
-        detectionResult.corners =
-            detectionResult.corners.map(point => ({
-                x: point.x / scale,
-                y: point.y / scale
-            }));
+        const originalCorners = detected.corners.map(point => ({
+            x: point.x / detectionScale,
+            y: point.y / detectionScale
+        }));
 
-        // Full resolution source for final scanning.
+        const detection = {
+            corners: originalCorners,
+            confidence: detected.confidence,
+            orientation: detected.orientation
+        };
+
+        reportProgress(
+            "cropping",
+            "Correcting perspective and cropping A4 paper..."
+        );
 
         sourceCanvas = new OffscreenCanvas(
             originalWidth,
@@ -664,50 +1069,49 @@ async function scanDocument(blob, mode) {
             originalHeight
         );
 
-        postMessage({
-            type: "progress",
-            stage: "cropping",
-            message: "Correcting perspective..."
-        });
-
-        sourceMat = cv.imread(sourceCanvas);
-
-        const result = correctPerspective(
+        sourceMat = canvasToMat(
             cv,
-            sourceMat,
-            detectionResult
+            sourceCanvas
         );
 
-        corrected = result.image;
-
-        postMessage({
-            type: "progress",
-            stage: "processing",
-            message: "Enhancing scanned document..."
-        });
-
-        processed = processImage(
+        const correction = correctPerspective(
             cv,
-            corrected,
-            mode
+            sourceMat,
+            detection
+        );
+
+        correctedMat = correction.image;
+
+        reportProgress(
+            "processing",
+            mode === "bw"
+                ? "Enhancing Black & White scan..."
+                : "Enhancing Color scan..."
+        );
+
+        processedMat = mode === "bw"
+            ? processBlackAndWhite(cv, correctedMat)
+            : processColor(cv, correctedMat);
+
+        reportProgress(
+            "encoding",
+            "Creating lossless PNG scan..."
         );
 
         const outputCanvas = new OffscreenCanvas(
-            processed.cols,
-            processed.rows
+            processedMat.cols,
+            processedMat.rows
         );
 
         const outputContext =
             outputCanvas.getContext("2d");
 
         const imageData = outputContext.createImageData(
-            processed.cols,
-            processed.rows
+            processedMat.cols,
+            processedMat.rows
         );
 
-        imageData.data.set(
-            new Uint8ClampedArray(processed.data)
-        );
+        imageData.data.set(processedMat.data);
 
         outputContext.putImageData(
             imageData,
@@ -715,23 +1119,22 @@ async function scanDocument(blob, mode) {
             0
         );
 
-        postMessage({
-            type: "progress",
-            stage: "encoding",
-            message: "Preparing lossless image..."
-        });
+        const outputBlob =
+            await outputCanvas.convertToBlob({
+                type: "image/png"
+            });
 
-        const outputBlob = await outputCanvas.convertToBlob({
-            type: "image/png"
-        });
+        if (!outputBlob || outputBlob.type !== "image/png") {
+            throw new Error("Lossless PNG generation failed.");
+        }
 
         return {
             blob: outputBlob,
-            width: processed.cols,
-            height: processed.rows,
-            orientation: result.orientation,
-            confidence: detectionResult.confidence,
-            corners: detectionResult.corners,
+            width: processedMat.cols,
+            height: processedMat.rows,
+            orientation: correction.orientation,
+            confidence: detection.confidence,
+            corners: detection.corners,
             mode,
             size: outputBlob.size
         };
@@ -742,13 +1145,18 @@ async function scanDocument(blob, mode) {
             bitmap.close();
         }
 
-        if (sourceMat) sourceMat.delete();
+        if (sourceMat) {
+            sourceMat.delete();
+        }
 
-        if (corrected) corrected.delete();
+        if (correctedMat) {
+            correctedMat.delete();
+        }
 
-        if (processed) processed.delete();
+        if (processedMat) {
+            processedMat.delete();
+        }
 
-        // Release large worker canvases.
         if (detectionCanvas) {
             detectionCanvas.width = 1;
             detectionCanvas.height = 1;
@@ -760,22 +1168,37 @@ async function scanDocument(blob, mode) {
         }
 
     }
+
 }
 
 
-/* ---------- 7. WORKER MESSAGE HANDLER ---------- */
+/* ==========================================
+   16. MESSAGE HANDLER
+   ========================================== */
 
 self.onmessage = async event => {
+
+    const data = event.data || {};
 
     const {
         id,
         blob,
         mode
-    } = event.data || {};
+    } = data;
+
+    currentJobId = id;
 
     try {
 
-        const result = await scanDocument(
+        if (!(blob instanceof Blob)) {
+            throw new Error("Worker received an invalid image.");
+        }
+
+        if (!["color", "bw"].includes(mode)) {
+            throw new Error("Unsupported scanning mode.");
+        }
+
+        const result = await processDocument(
             blob,
             mode
         );
@@ -788,15 +1211,24 @@ self.onmessage = async event => {
 
     } catch (error) {
 
+        console.error(
+            "Worker scanning failed:",
+            error
+        );
+
         self.postMessage({
             type: "error",
             id,
             message: error.message || "Scanning failed."
         });
 
+    } finally {
+
+        currentJobId = null;
+
     }
 
 };
 
 
-console.log("Docs Scanner Worker Ready.");
+console.log("Docs Scanner Robust Worker Loaded.");
