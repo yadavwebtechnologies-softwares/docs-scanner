@@ -1,13 +1,15 @@
 let activeStream = null;
 
-export async function startCamera(videoElement) {
+export async function startCamera(videoElement, opts = {}) {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('Camera API not supported in this browser');
   }
+  stopCamera();
 
+  const facingMode = opts.facingMode || 'environment';
   const constraints = {
     video: {
-      facingMode: { ideal: 'environment' },
+      facingMode: { ideal: facingMode },
       width: { ideal: 1920 },
       height: { ideal: 1080 },
     },
