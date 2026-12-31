@@ -1,180 +1,372 @@
+
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <meta name="theme-color" content="#ffffff">
-  <title>Document Scanner</title>
-  <link rel="stylesheet" href="css/style.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="theme-color" content="#f5f7fb">
+
+    <title>Docs Scanner - Online Document Scanner</title>
+
+    <meta name="description" content="Scan documents, annotate pages and export optimized PDF files directly in your browser.">
+
+    <link rel="stylesheet" href="css/style.css">
 </head>
+
 <body>
-  <div class="app">
-    <header class="app-header">
-      <div class="app-header-inner">
-        <h1>Document Scanner</h1>
-        <p class="app-subtitle">Scan · Annotate · Export PDF</p>
-      </div>
+
+    <!-- HEADER -->
+    <header class="topbar">
+        <div class="brand">
+            <div class="brand-icon">D</div>
+            <div class="brand-info">
+                <h1>Docs Scanner</h1>
+                <span>Scan. Annotate. Export.</span>
+            </div>
+        </div>
+
+        <div class="privacy-status">
+            <span class="status-dot"></span>
+            Private Processing
+        </div>
     </header>
 
-    <main class="app-main">
-      <!-- START SCREEN -->
-      <section id="start-screen" class="screen active">
-        <div class="start-inner">
-          <div class="mode-block">
-            <h2 class="block-title">Scan Mode</h2>
-            <div class="mode-switch" role="group">
-              <button class="mode-btn active" data-mode="color">
-                <span class="mode-emoji">🎨</span>
-                <span class="mode-label">Color</span>
-              </button>
-              <button class="mode-btn" data-mode="bw">
-                <span class="mode-emoji">⬛</span>
-                <span class="mode-label">Black &amp; White</span>
-              </button>
-            </div>
-          </div>
 
-          <div class="start-actions">
-            <button id="btn-start-camera" class="btn btn-primary btn-lg">
-              <span class="btn-emoji">📷</span>
-              <span>Start Camera</span>
+    <!-- MAIN APPLICATION -->
+    <main class="app-container">
+
+        <!-- LEFT CONTROL PANEL -->
+        <aside class="control-panel">
+
+            <div class="panel-heading">
+                <h2>Scan Document</h2>
+                <p>Choose your scanning method</p>
+            </div>
+
+            <!-- CAMERA -->
+            <button class="action-button primary-button" id="startCameraBtn">
+                <span class="button-icon">◎</span>
+                <span>Open Camera</span>
             </button>
-            <label class="btn btn-secondary btn-lg">
-              <span class="btn-emoji">📁</span>
-              <span>Upload Document</span>
-              <input type="file" id="file-upload" accept="image/*" multiple hidden>
+
+            <!-- UPLOAD -->
+            <label class="action-button upload-button" for="imageInput">
+                <span class="button-icon">↑</span>
+                <span>Upload Image</span>
             </label>
-          </div>
 
-          <p class="hint-text">
-            🔒 Everything runs locally in your browser. Nothing is uploaded or stored.
-          </p>
-        </div>
-      </section>
+            <input
+                type="file"
+                id="imageInput"
+                accept="image/*"
+                hidden
+            >
 
-      <!-- CAMERA SCREEN -->
-      <section id="camera-screen" class="screen">
-        <div class="camera-layout">
-          <div class="camera-viewport">
-            <video id="camera-video" autoplay playsinline muted></video>
-          </div>
-          <div class="camera-bar">
-            <button id="btn-cancel-camera" class="btn btn-secondary">Cancel</button>
-            <button id="btn-capture" class="btn btn-primary btn-capture">
-              <span class="capture-ring"></span>
+            <div class="section-divider"></div>
+
+            <!-- SCAN MODE -->
+            <div class="control-section">
+                <h3>Scan Mode</h3>
+
+                <div class="scan-mode-options">
+
+                    <button
+                        class="mode-button active"
+                        id="colorModeBtn"
+                        data-mode="color"
+                    >
+                        <span class="mode-preview color-preview"></span>
+                        Color
+                    </button>
+
+                    <button
+                        class="mode-button"
+                        id="bwModeBtn"
+                        data-mode="bw"
+                    >
+                        <span class="mode-preview bw-preview"></span>
+                        B&W
+                    </button>
+
+                </div>
+            </div>
+
+            <div class="section-divider"></div>
+
+            <!-- SCAN ACTION -->
+            <div class="control-section">
+
+                <h3>Scanning</h3>
+
+                <button class="action-button scan-button" id="scanNowBtn" disabled>
+                    <span class="button-icon">▣</span>
+                    Scan Document
+                </button>
+
+                <button class="action-button secondary-button" id="retakeBtn" disabled>
+                    Retake / Reset
+                </button>
+
+            </div>
+
+            <div class="section-divider"></div>
+
+            <!-- PAGE INFORMATION -->
+            <div class="page-information">
+                <span>Paper Size</span>
+                <strong>A4</strong>
+
+                <span>Orientation</span>
+                <strong>Auto Detect</strong>
+
+                <span>Processing</span>
+                <strong>Automatic</strong>
+            </div>
+
+        </aside>
+
+
+        <!-- MAIN SCAN WORKSPACE -->
+        <section class="workspace">
+
+            <div class="workspace-header">
+
+                <div>
+                    <h2>Scan Workspace</h2>
+                    <p>Position your document inside the scanning area</p>
+                </div>
+
+                <div class="workspace-status" id="scanStatus">
+                    <span class="status-dot"></span>
+                    Ready to Scan
+                </div>
+
+            </div>
+
+
+            <!-- SCANNING AREA -->
+            <div class="workspace-board">
+
+                <div class="scan-stage" id="scanStage">
+
+                    <!-- CAMERA VIDEO SOURCE -->
+                    <video
+                        id="cameraVideo"
+                        class="camera-video"
+                        autoplay
+                        playsinline
+                        muted
+                        hidden
+                    ></video>
+
+
+                    <!-- A4 PAPER -->
+                    <div class="paper-sheet" id="paperSheet">
+
+                        <!-- EMPTY DOCUMENT PLACEHOLDER -->
+                        <div class="paper-placeholder" id="paperPlaceholder">
+
+                            <div class="placeholder-icon">▤</div>
+
+                            <h3>Document Preview</h3>
+
+                            <p>
+                                Open your camera or upload an image
+                                to start scanning.
+                            </p>
+
+                            <div class="sample-lines">
+                                <span></span>
+                                <span></span>
+                                <span></span>
+                                <span></span>
+                                <span class="short-line"></span>
+                            </div>
+
+                            <div class="a4-label">A4 DOCUMENT</div>
+
+                        </div>
+
+
+                        <!-- PROCESSED DOCUMENT IMAGE -->
+                        <img
+                            src=""
+                            id="scanImage"
+                            class="scan-image"
+                            alt="Scanned document preview"
+                            hidden
+                        >
+
+
+                        <!-- SCAN CANVAS -->
+                        <canvas
+                            id="scanCanvas"
+                            hidden
+                        ></canvas>
+
+
+                        <!-- ANNOTATION CANVAS -->
+                        <canvas
+                            id="annotationCanvas"
+                            class="annotation-canvas"
+                            hidden
+                        ></canvas>
+
+
+                        <!-- AUTOMATIC SCAN LINE -->
+                        <div class="scan-beam" id="scanBeam"></div>
+
+                        <!-- DOCUMENT CORNER GUIDES -->
+                        <div class="corner-guide top-left"></div>
+                        <div class="corner-guide top-right"></div>
+                        <div class="corner-guide bottom-left"></div>
+                        <div class="corner-guide bottom-right"></div>
+
+                    </div>
+
+                </div>
+
+                <div class="workspace-caption">
+                    <span>A4 Paper Preview</span>
+                    <span id="detectionStatus">Waiting for document</span>
+                </div>
+
+            </div>
+
+
+            <!-- ANNOTATION TOOLBAR -->
+            <section class="annotation-section">
+
+                <div class="annotation-heading">
+                    <div>
+                        <h3>Annotation Tools</h3>
+                        <p>Annotate your scanned document</p>
+                    </div>
+                </div>
+
+                <div class="annotation-tools">
+
+                    <button class="tool-button active" data-tool="pen" id="penTool">
+                        ✎ <span>Pen</span>
+                    </button>
+
+                    <button class="tool-button" data-tool="highlight" id="highlightTool">
+                        ▰ <span>Highlight</span>
+                    </button>
+
+                    <button class="tool-button" data-tool="text" id="textTool">
+                        T <span>Text</span>
+                    </button>
+
+                    <button class="tool-button" id="undoAnnotationBtn">
+                        ↶ <span>Undo</span>
+                    </button>
+
+                    <button class="tool-button danger-tool" id="clearAnnotationBtn">
+                        ✕ <span>Clear</span>
+                    </button>
+
+                </div>
+
+            </section>
+
+
+            <!-- MULTI PAGE SECTION -->
+            <section class="pages-section">
+
+                <div class="pages-heading">
+                    <div>
+                        <h3>Scanned Pages</h3>
+                        <p id="pageCount">0 Pages</p>
+                    </div>
+
+                    <button class="add-page-button" id="addPageBtn" disabled>
+                        + Add Page
+                    </button>
+                </div>
+
+                <div class="page-list" id="pageList">
+
+                    <div class="empty-pages">
+                        Your scanned pages will appear here.
+                    </div>
+
+                </div>
+
+            </section>
+
+        </section>
+
+
+        <!-- RIGHT EXPORT PANEL -->
+        <aside class="export-panel">
+
+            <div class="panel-heading">
+                <h2>Export Document</h2>
+                <p>Your document is ready to download</p>
+            </div>
+
+            <div class="export-preview">
+
+                <div class="pdf-icon">PDF</div>
+
+                <div>
+                    <strong>PDF Document</strong>
+                    <span>A4 Format</span>
+                </div>
+
+            </div>
+
+            <div class="export-details">
+
+                <div>
+                    <span>Total Pages</span>
+                    <strong id="exportPageCount">0</strong>
+                </div>
+
+                <div>
+                    <span>PDF File Size</span>
+                    <strong id="pdfFileSize">--</strong>
+                </div>
+
+                <div>
+                    <span>Compression</span>
+                    <strong>Lossless</strong>
+                </div>
+
+            </div>
+
+            <button
+                class="action-button export-button"
+                id="exportPdfBtn"
+                disabled
+            >
+                ↓ Download PDF
             </button>
-            <button id="btn-flip-camera" class="btn btn-secondary" title="Flip camera">🔄</button>
-          </div>
-        </div>
-      </section>
 
-      <!-- PROCESSING SCREEN -->
-      <section id="processing-screen" class="screen">
-        <div class="processing-inner">
-          <div class="spinner"></div>
-          <p id="processing-message" class="processing-message">Processing...</p>
-        </div>
-      </section>
+            <p class="export-note">
+                Your scanned documents are processed locally.
+                No document storage or cloud upload.
+            </p>
 
-      <!-- PAGES / ANNOTATION SCREEN -->
-      <section id="pages-screen" class="screen">
-        <div class="pages-layout">
-          <!-- MAIN VIEWER -->
-          <div class="viewer-area">
-            <div class="viewer-stage">
-              <div class="canvas-stack" id="canvas-stack">
-                <canvas id="preview-canvas"></canvas>
-                <canvas id="annotation-canvas"></canvas>
-              </div>
-            </div>
-          </div>
+            <button
+                class="reset-session-button"
+                id="resetSessionBtn"
+            >
+                Clear Session
+            </button>
 
-          <!-- SIDEBAR: TOOLS + THUMBS -->
-          <aside class="sidebar">
-            <div class="sidebar-section">
-              <h3 class="sidebar-title">Tools</h3>
-              <div class="tool-grid">
-                <button class="tool-btn active" data-tool="pen">
-                  <span>✏️</span><span>Pen</span>
-                </button>
-                <button class="tool-btn" data-tool="highlight">
-                  <span>🖍️</span><span>Highlight</span>
-                </button>
-                <button class="tool-btn" data-tool="text">
-                  <span>📝</span><span>Text</span>
-                </button>
-              </div>
-              <div class="tool-grid">
-                <button class="tool-btn" id="btn-undo-annotation">
-                  <span>↶</span><span>Undo</span>
-                </button>
-                <button class="tool-btn" id="btn-clear-annotation">
-                  <span>🗑️</span><span>Clear</span>
-                </button>
-              </div>
-              <div class="color-row">
-                <label for="annotation-color">Color</label>
-                <input type="color" id="annotation-color" value="#e11d48">
-              </div>
-            </div>
+        </aside>
 
-            <div class="sidebar-section sidebar-thumbs">
-              <h3 class="sidebar-title">Pages</h3>
-              <div id="page-thumbnails" class="thumbnails"></div>
-            </div>
-
-            <div class="sidebar-actions">
-              <button id="btn-add-page" class="btn btn-secondary btn-full">
-                <span>➕</span><span>Add Page</span>
-              </button>
-              <button id="btn-export-pdf" class="btn btn-primary btn-full">
-                <span>📄</span><span>Export PDF</span>
-              </button>
-            </div>
-          </aside>
-        </div>
-      </section>
-
-      <!-- EXPORT SCREEN -->
-      <section id="export-screen" class="screen">
-        <div class="export-inner">
-          <div class="export-card">
-            <div class="export-icon">✅</div>
-            <h2>PDF Ready</h2>
-            <dl class="export-stats">
-              <dt>Pages</dt>
-              <dd id="export-page-count">0</dd>
-              <dt>Size</dt>
-              <dd id="export-pdf-size">—</dd>
-            </dl>
-            <p class="export-note">Lossless compression · Original pixel quality preserved</p>
-            <div class="export-actions">
-              <button id="btn-download-pdf" class="btn btn-primary btn-lg btn-full">
-                <span>⬇️</span><span>Download PDF</span>
-              </button>
-              <button id="btn-new-session" class="btn btn-secondary btn-full">
-                <span>🔄</span><span>Start New Session</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      </section>
     </main>
-  </div>
 
-  <!-- TEXT MODAL -->
-  <div id="text-modal" class="modal" hidden>
-    <div class="modal-card">
-      <h3>Add Text</h3>
-      <input type="text" id="text-input" placeholder="Type text..." maxlength="80" autocomplete="off">
-      <div class="modal-actions">
-        <button id="btn-text-cancel" class="btn btn-secondary">Cancel</button>
-        <button id="btn-text-ok" class="btn btn-primary">Add</button>
-      </div>
-    </div>
-  </div>
 
-  <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
-  <script type="module" src="js/script.js"></script>
+    <!-- NOTIFICATION -->
+    <div class="toast-message" id="toastMessage" role="status" aria-live="polite"></div>
+
+
+    <!-- JAVASCRIPT -->
+    <script src="js/script.js" defer></script>
+
 </body>
 </html>
