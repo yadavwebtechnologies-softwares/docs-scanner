@@ -1,14 +1,16 @@
-
 /* ==========================================
    DOCS SCANNER
-   Worker-Based Main Application Controller
-   Non-blocking Scan Processing
+   Main Application Controller
+   Worker-Based Scanning
+   Continuous Scanner Animation
    ========================================== */
 
 "use strict";
 
 
-/* ---------- 1. DOM ELEMENTS ---------- */
+/* ==========================================
+   1. DOM ELEMENTS
+   ========================================== */
 
 const elements = {
     startCameraBtn: document.getElementById("startCameraBtn"),
@@ -41,7 +43,9 @@ const elements = {
 };
 
 
-/* ---------- 2. APPLICATION STATE ---------- */
+/* ==========================================
+   2. APPLICATION STATE
+   ========================================== */
 
 const scannerState = {
     mode: "color",
@@ -61,14 +65,20 @@ const scannerState = {
 };
 
 
-/* ---------- 3. WORKER STATE ---------- */
+/* ==========================================
+   3. WORKER STATE
+   ========================================== */
 
 let scanWorker = null;
 let workerJob = null;
 let workerRequestId = 0;
 
+const WORKER_TIMEOUT = 120000;
 
-/* ---------- 4. VALIDATE APPLICATION ---------- */
+
+/* ==========================================
+   4. VALIDATE APPLICATION
+   ========================================== */
 
 function validateElements() {
 
@@ -80,6 +90,7 @@ function validateElements() {
         "paperSheet",
         "paperPlaceholder",
         "scanImage",
+        "scanBeam",
         "pageList",
         "exportPdfBtn",
         "scanStatus"
@@ -90,26 +101,31 @@ function validateElements() {
     );
 
     if (missing.length) {
-        console.error("Missing HTML elements:", missing);
-        return false;
-    }
 
-    if (!("Worker" in window)) {
-        console.error("Web Workers are not supported.");
-        return false;
-    }
-
-    if (!window.isSecureContext) {
-        console.warn(
-            "Use HTTPS or localhost for camera functionality."
+        console.error(
+            "Missing HTML elements:",
+            missing
         );
+
+        return false;
+    }
+
+    if (!window.Worker) {
+
+        console.error(
+            "Web Workers are not supported in this browser."
+        );
+
+        return false;
     }
 
     return true;
 }
 
 
-/* ---------- 5. NOTIFICATIONS ---------- */
+/* ==========================================
+   5. NOTIFICATIONS
+   ========================================== */
 
 let toastTimer;
 
@@ -130,26 +146,35 @@ function showToast(message, duration = 3000) {
 }
 
 
-/* ---------- 6. STATUS MANAGEMENT ---------- */
+/* ==========================================
+   6. STATUS MANAGEMENT
+   ========================================== */
 
 function setStatus(message, detail = "") {
 
-    const dot = document.createElement("span");
+    if (elements.scanStatus) {
 
-    dot.className = "status-dot";
+        const dot = document.createElement("span");
 
-    elements.scanStatus.replaceChildren(
-        dot,
-        document.createTextNode(message)
-    );
+        dot.className = "status-dot";
 
-    if (detail) {
+        elements.scanStatus.replaceChildren(
+            dot,
+            document.createTextNode(message)
+        );
+    }
+
+    if (elements.detectionStatus && detail) {
+
         elements.detectionStatus.textContent = detail;
+
     }
 }
 
 
-/* ---------- 7. MEMORY MANAGEMENT ---------- */
+/* ==========================================
+   7. TEMPORARY MEMORY MANAGEMENT
+   ========================================== */
 
 function createTemporaryUrl(blob) {
 
@@ -190,7 +215,9 @@ function clearPendingSource() {
 }
 
 
-/* ---------- 8. WORKER CREATION ---------- */
+/* ==========================================
+   8. WORKER CREATION
+   ========================================== */
 
 function createScanWorker() {
 
@@ -199,13 +226,17 @@ function createScanWorker() {
     }
 
     if (!window.Worker) {
-        throw new Error("Background scanning is not supported.");
+        throw new Error("Web Worker support unavailable.");
     }
 
     try {
 
-        // Relative URL works with GitHub Pages project hosting.
-        scanWorker = new Worker("js/scan-worker.js");
+        const workerUrl = new URL(
+            "js/scan-worker.js",
+            document.baseURI
+        );
+
+        scanWorker = new Worker(workerUrl);
 
         scanWorker.onmessage = handleWorkerMessage;
 
@@ -217,29 +248,31 @@ function createScanWorker() {
 
     } catch (error) {
 
-        console.error("Worker initialization error:", error);
+        console.error("Worker initialization failed:", error);
 
         scanWorker = null;
 
         throw new Error(
-            "Unable to initialize the scanning worker."
+            "Unable to initialize background scanning."
         );
     }
 }
 
 
-/* ---------- 9. WORKER MESSAGES ---------- */
+/* ==========================================
+   9. WORKER MESSAGE HANDLING
+   ========================================== */
 
 function handleWorkerMessage(event) {
 
     const data = event.data || {};
 
-    // Update UI using lightweight main-thread operations.
+    // Progress messages update the interface only.
     if (data.type === "progress") {
 
         setStatus(
             "Scanning Document",
-            data.message || "Processing document..."
+            data.message || "Processing..."
         );
 
         return;
@@ -260,24 +293,35 @@ function handleWorkerMessage(event) {
 
         workerJob = null;
 
+        clearTimeout(job.timeout);
+
         job.resolve(data.result);
 
-    } else if (data.type === "error") {
+        return;
+    }
+
+    if (data.type === "error") {
 
         const job = workerJob;
 
         workerJob = null;
 
+        clearTimeout(job.timeout);
+
         job.reject(
-            new Error(data.message || "Background scanning failed.")
+            new Error(data.message || "Scanning failed.")
         );
     }
 }
 
 
+/* ==========================================
+   10. WORKER ERROR HANDLING
+   ========================================== */
+
 function handleWorkerError(event) {
 
-    console.error("Scanning worker crashed:", event);
+    console.error("Worker error:", event);
 
     if (workerJob) {
 
@@ -285,9 +329,11 @@ function handleWorkerError(event) {
 
         workerJob = null;
 
+        clearTimeout(job.timeout);
+
         job.reject(
             new Error(
-                "Background scanning encountered an error. Please retry."
+                event.message || "Background scanning crashed."
             )
         );
     }
@@ -306,16 +352,16 @@ function handleWorkerMessageError(event) {
 
         workerJob = null;
 
+        clearTimeout(job.timeout);
+
         job.reject(
-            new Error("Unable to receive processed scan data.")
+            new Error("Unable to read worker response.")
         );
     }
 
     destroyScanWorker();
 }
 
-
-/* ---------- 10. DESTROY WORKER ---------- */
 
 function destroyScanWorker() {
 
@@ -328,14 +374,20 @@ function destroyScanWorker() {
 }
 
 
-/* ---------- 11. RUN BACKGROUND SCANNING ---------- */
+/* ==========================================
+   11. RUN BACKGROUND SCANNING
+   ========================================== */
 
 function runBackgroundScan(blob, mode) {
 
     return new Promise((resolve, reject) => {
 
         if (workerJob) {
-            reject(new Error("Another scan is already running."));
+
+            reject(
+                new Error("Another scanning operation is running.")
+            );
+
             return;
         }
 
@@ -348,15 +400,37 @@ function runBackgroundScan(blob, mode) {
         } catch (error) {
 
             reject(error);
+
             return;
         }
 
         const id = ++workerRequestId;
 
+        const timeout = setTimeout(() => {
+
+            if (!workerJob || workerJob.id !== id) {
+                return;
+            }
+
+            const job = workerJob;
+
+            workerJob = null;
+
+            destroyScanWorker();
+
+            job.reject(
+                new Error(
+                    "Scanning timed out. Please try a smaller image."
+                )
+            );
+
+        }, WORKER_TIMEOUT);
+
         workerJob = {
             id,
             resolve,
-            reject
+            reject,
+            timeout
         };
 
         try {
@@ -369,6 +443,8 @@ function runBackgroundScan(blob, mode) {
 
         } catch (error) {
 
+            clearTimeout(timeout);
+
             workerJob = null;
 
             reject(error);
@@ -378,7 +454,50 @@ function runBackgroundScan(blob, mode) {
 }
 
 
-/* ---------- 12. CAMERA MANAGEMENT ---------- */
+/* ==========================================
+   12. CONTINUOUS SCANNER ANIMATION
+   ========================================== */
+
+/*
+   Start:
+   Beam travels from top to bottom and
+   bottom to top continuously.
+
+   Stop:
+   Only called when worker completes or fails.
+*/
+
+function startScanAnimation() {
+
+    const stage = elements.scanStage;
+
+    const beam = elements.scanBeam;
+
+    if (!stage || !beam) return;
+
+    stage.classList.remove("is-scanning");
+
+    // Force CSS animation restart.
+    void beam.offsetWidth;
+
+    stage.classList.add("is-scanning");
+}
+
+
+function stopScanAnimation() {
+
+    const stage = elements.scanStage;
+
+    if (!stage) return;
+
+    stage.classList.remove("is-scanning");
+
+}
+
+
+/* ==========================================
+   13. CAMERA MANAGEMENT
+   ========================================== */
 
 function stopCamera() {
 
@@ -390,28 +509,36 @@ function stopCamera() {
     }
 
     scannerState.cameraStream = null;
+
     scannerState.cameraActive = false;
 
     elements.cameraVideo.pause();
 
     elements.cameraVideo.srcObject = null;
+
     elements.cameraVideo.hidden = true;
 }
 
 
 async function startCamera() {
 
+    if (scannerState.isScanning) return;
+
     if (!navigator.mediaDevices?.getUserMedia) {
 
-        showToast("Camera unavailable. Please upload an image.");
+        showToast(
+            "Camera unavailable. Please upload an image."
+        );
 
         return;
     }
 
     stopCamera();
+
     clearPendingSource();
 
     elements.scanImage.hidden = true;
+
     elements.paperPlaceholder.hidden = true;
 
     elements.paperSheet.style.background = "transparent";
@@ -425,27 +552,29 @@ async function startCamera() {
 
     try {
 
-        const stream = await navigator.mediaDevices.getUserMedia({
+        const stream =
+            await navigator.mediaDevices.getUserMedia({
 
-            audio: false,
+                audio: false,
 
-            video: {
-                facingMode: {
-                    ideal: "environment"
-                },
+                video: {
+                    facingMode: {
+                        ideal: "environment"
+                    },
 
-                width: {
-                    ideal: 1920
-                },
+                    width: {
+                        ideal: 1920
+                    },
 
-                height: {
-                    ideal: 1080
+                    height: {
+                        ideal: 1080
+                    }
                 }
-            }
 
-        });
+            });
 
         scannerState.cameraStream = stream;
+
         scannerState.cameraActive = true;
 
         elements.cameraVideo.srcObject = stream;
@@ -453,11 +582,12 @@ async function startCamera() {
         await elements.cameraVideo.play();
 
         elements.scanNowBtn.disabled = false;
+
         elements.retakeBtn.disabled = false;
 
         setStatus(
             "Camera Active",
-            "Position the complete A4 document inside the guide"
+            "Position the complete A4 paper inside the scanning area"
         );
 
         showToast("Camera is ready.");
@@ -469,6 +599,7 @@ async function startCamera() {
         stopCamera();
 
         elements.paperSheet.style.background = "white";
+
         elements.paperPlaceholder.hidden = false;
 
         elements.scanNowBtn.disabled = true;
@@ -479,29 +610,42 @@ async function startCamera() {
         );
 
         if (error.name === "NotAllowedError") {
+
             showToast("Camera permission denied.");
+
         } else if (error.name === "NotFoundError") {
+
             showToast("No camera found.");
+
         } else {
-            showToast("Unable to open camera.");
+
+            showToast(
+                "Unable to open camera. Check browser permissions."
+            );
+
         }
     }
 }
 
 
-/* ---------- 13. CAMERA CAPTURE ---------- */
+/* ==========================================
+   14. CAMERA CAPTURE
+   ========================================== */
 
 async function captureCameraFrame() {
 
     const video = elements.cameraVideo;
 
     if (!video.videoWidth || !video.videoHeight) {
+
         throw new Error("Camera is not ready.");
+
     }
 
     const canvas = document.createElement("canvas");
 
     canvas.width = video.videoWidth;
+
     canvas.height = video.videoHeight;
 
     const context = canvas.getContext("2d", {
@@ -520,13 +664,17 @@ async function captureCameraFrame() {
         canvas.height
     );
 
-    // Lossless capture: do not introduce JPEG compression.
     return new Promise((resolve, reject) => {
 
+        // Lossless capture encoding.
         canvas.toBlob(blob => {
 
             if (!blob) {
-                reject(new Error("Unable to capture camera image."));
+
+                reject(
+                    new Error("Unable to capture camera image.")
+                );
+
                 return;
             }
 
@@ -538,7 +686,9 @@ async function captureCameraFrame() {
 }
 
 
-/* ---------- 14. IMAGE UPLOAD ---------- */
+/* ==========================================
+   15. IMAGE UPLOAD
+   ========================================== */
 
 async function handleImageUpload(event) {
 
@@ -555,9 +705,12 @@ async function handleImageUpload(event) {
         return;
     }
 
+    if (scannerState.isScanning) return;
+
     try {
 
         stopCamera();
+
         clearPendingSource();
 
         const bitmap = await createImageBitmap(file, {
@@ -580,19 +733,22 @@ async function handleImageUpload(event) {
         };
 
         elements.scanImage.src = url;
+
         elements.scanImage.style.objectFit = "contain";
 
         elements.scanImage.hidden = false;
+
         elements.paperPlaceholder.hidden = true;
 
         elements.paperSheet.style.background = "white";
 
         elements.scanNowBtn.disabled = false;
+
         elements.retakeBtn.disabled = false;
 
         setStatus(
             "Image Uploaded",
-            `${width} × ${height} pixels · Ready for scanning`
+            `${width} × ${height} pixels · Ready to scan`
         );
 
         showToast("Image uploaded successfully.");
@@ -603,17 +759,23 @@ async function handleImageUpload(event) {
 
         clearPendingSource();
 
-        showToast("Unable to read this image.");
+        showToast("Unable to read selected image.");
 
     }
 }
 
 
-/* ---------- 15. SCAN MODE ---------- */
+/* ==========================================
+   16. SCAN MODE
+   ========================================== */
 
 function setScanMode(mode, notify = true) {
 
-    if (!["color", "bw"].includes(mode)) return;
+    if (!["color", "bw"].includes(mode)) {
+        return;
+    }
+
+    if (scannerState.isScanning) return;
 
     scannerState.mode = mode;
 
@@ -638,74 +800,20 @@ function setScanMode(mode, notify = true) {
 }
 
 
-/* ---------- 16. SCAN ANIMATION ---------- */
-
-function playScanAnimation() {
-
-    return new Promise(resolve => {
-
-        const stage = elements.scanStage;
-        const beam = elements.scanBeam;
-
-        if (!beam || !stage) {
-            resolve();
-            return;
-        }
-
-        let finished = false;
-
-        let fallbackTimer;
-
-        function finish() {
-
-            if (finished) return;
-
-            finished = true;
-
-            clearTimeout(fallbackTimer);
-
-            beam.removeEventListener(
-                "animationend",
-                finish
-            );
-
-            stage.classList.remove("is-scanning");
-
-            beam.style.animation = "none";
-            beam.style.opacity = "0.85";
-
-            resolve();
-        }
-
-        stage.classList.add("is-scanning");
-
-        beam.style.animation = "none";
-
-        void beam.offsetWidth;
-
-        beam.style.animation =
-            "scanSweep 1.8s ease-in-out 2 alternate forwards";
-
-        beam.style.opacity = "1";
-
-        beam.addEventListener("animationend", finish);
-
-        fallbackTimer = setTimeout(finish, 4300);
-
-    });
-}
-
-
-/* ---------- 17. DISPLAY PROCESSED PAGE ---------- */
+/* ==========================================
+   17. UPDATE WORKSPACE
+   ========================================== */
 
 async function displayPage(page) {
 
     scannerState.activePageId = page.id;
 
     elements.scanImage.src = page.url;
+
     elements.scanImage.style.objectFit = "fill";
 
     elements.scanImage.hidden = false;
+
     elements.paperPlaceholder.hidden = true;
 
     elements.paperSheet.style.background = "white";
@@ -719,7 +827,41 @@ async function displayPage(page) {
 }
 
 
-/* ---------- 18. MAIN SCANNING WORKFLOW ---------- */
+/* ==========================================
+   18. BUSY STATE
+   ========================================== */
+
+function setScanningControls(busy) {
+
+    elements.startCameraBtn.disabled = busy;
+
+    elements.imageInput.disabled = busy;
+
+    elements.scanNowBtn.disabled =
+        busy ||
+        (!scannerState.cameraActive && !scannerState.currentSource);
+
+    elements.colorModeBtn.disabled = busy;
+
+    elements.bwModeBtn.disabled = busy;
+
+    elements.retakeBtn.disabled = busy ||
+        (!scannerState.cameraActive && !scannerState.currentSource);
+
+    elements.addPageBtn.disabled =
+        busy || scannerState.pages.length === 0;
+
+    elements.resetSessionBtn.disabled = busy;
+
+    elements.exportPdfBtn.disabled =
+        busy || scannerState.pages.length === 0;
+
+}
+
+
+/* ==========================================
+   19. MAIN SCANNING WORKFLOW
+   ========================================== */
 
 async function scanDocument() {
 
@@ -730,23 +872,26 @@ async function scanDocument() {
         !scannerState.currentSource
     ) {
 
-        showToast("Open camera or upload an image first.");
+        showToast(
+            "Open the camera or upload an image first."
+        );
 
         return;
     }
 
     scannerState.isScanning = true;
 
-    elements.scanNowBtn.disabled = true;
-    elements.startCameraBtn.disabled = true;
-    elements.imageInput.disabled = true;
+    const selectedMode = scannerState.mode;
 
     let sourceBlob = null;
+
     let sourceUrl = null;
+
+    setScanningControls(true);
 
     try {
 
-        /* STEP 1: CAPTURE */
+        /* STEP 1: CAPTURE SOURCE */
 
         setStatus(
             "Capturing Document",
@@ -760,53 +905,82 @@ async function scanDocument() {
         } else {
 
             sourceBlob = scannerState.currentSource.blob;
+
             sourceUrl = scannerState.currentSource.url;
 
         }
 
         if (!(sourceBlob instanceof Blob)) {
+
             throw new Error("Invalid image source.");
+
         }
 
 
-        /* STEP 2: START WORKER PROCESSING */
+        /* STEP 2: START CONTINUOUS ANIMATION */
 
         setStatus(
             "Scanning Document",
-            "Starting background image processing"
+            "Detecting paper edges and processing image"
         );
 
-        // Both operations run together:
-        // Scanner animation on the UI thread.
-        // OpenCV processing in the background worker.
+        // The beam keeps moving while the worker is busy.
+        startScanAnimation();
 
-        const animationPromise = playScanAnimation();
 
-        const processingPromise = runBackgroundScan(
-            sourceBlob,
-            scannerState.mode
-        );
+        /* STEP 3: SEND IMAGE TO BACKGROUND WORKER */
 
-        const result = await processingPromise;
+        let result;
 
-        await animationPromise;
+        try {
 
-        if (
-            !(result.blob instanceof Blob) ||
-            result.blob.type !== "image/png"
-        ) {
-            throw new Error("Invalid lossless scan output.");
+            result = await runBackgroundScan(
+                sourceBlob,
+                selectedMode
+            );
+
+        } finally {
+
+            // Stop animation only after Worker finishes.
+            stopScanAnimation();
+
         }
 
 
-        /* STEP 3: CREATE PAGE */
+        /* STEP 4: VALIDATE WORKER RESULT */
+
+        if (
+            !result ||
+            !(result.blob instanceof Blob) ||
+            result.blob.type !== "image/png"
+        ) {
+
+            throw new Error(
+                "Worker returned an invalid scanned image."
+            );
+
+        }
+
+        if (!result.width || !result.height) {
+
+            throw new Error(
+                "Processed image has invalid dimensions."
+            );
+
+        }
+
+
+        /* STEP 5: CREATE TEMPORARY OUTPUT URL */
 
         setStatus(
             "Preparing Preview",
-            "Creating scanned A4 page"
+            "Loading processed A4 document"
         );
 
         const outputUrl = createTemporaryUrl(result.blob);
+
+
+        /* STEP 6: CREATE PAGE OBJECT */
 
         const page = {
 
@@ -822,7 +996,7 @@ async function scanDocument() {
 
             height: result.height,
 
-            mode: result.mode,
+            mode: selectedMode,
 
             orientation: result.orientation,
 
@@ -836,13 +1010,19 @@ async function scanDocument() {
         };
 
 
-        /* STEP 4: UPDATE SESSION */
+        /* STEP 7: ADD PAGE TO SESSION */
 
         scannerState.pages.push(page);
 
-        // Release original uploaded image URL.
+        scannerState.activePageId = page.id;
+
+
+        /* STEP 8: RELEASE ORIGINAL SOURCE */
+
         if (sourceUrl) {
+
             releaseTemporaryUrl(sourceUrl);
+
         }
 
         scannerState.currentSource = null;
@@ -850,7 +1030,7 @@ async function scanDocument() {
         stopCamera();
 
 
-        /* STEP 5: PREVIEW */
+        /* STEP 9: DISPLAY PROCESSED SCAN */
 
         await displayPage(page);
 
@@ -858,12 +1038,8 @@ async function scanDocument() {
 
         updatePageInformation();
 
-        elements.scanNowBtn.disabled = true;
-        elements.retakeBtn.disabled = false;
 
-        elements.exportPdfBtn.disabled = false;
-
-        /* STEP 6: SUCCESS */
+        /* STEP 10: COMPLETE */
 
         const size = window.ScannerUtils
             ? window.ScannerUtils.formatBytes(result.size)
@@ -878,7 +1054,13 @@ async function scanDocument() {
 
     } catch (error) {
 
-        console.error("Scanning error:", error);
+        // Ensure a failed scan never leaves the beam running.
+        stopScanAnimation();
+
+        console.error(
+            "Scanning pipeline error:",
+            error
+        );
 
         setStatus(
             "Scanning Failed",
@@ -886,25 +1068,24 @@ async function scanDocument() {
         );
 
         showToast(
-            error.message || "Document scanning failed.",
+            error.message || "Scanning failed.",
             4500
         );
 
-        elements.scanNowBtn.disabled =
-            !scannerState.cameraActive &&
-            !scannerState.currentSource;
-
-        // Keep the original source available for retry.
+        // Keep the source for retry.
         if (sourceUrl && scannerState.currentSource) {
+
             elements.scanImage.hidden = false;
+
         }
 
     } finally {
 
         scannerState.isScanning = false;
 
-        elements.startCameraBtn.disabled = false;
-        elements.imageInput.disabled = false;
+        stopScanAnimation();
+
+        setScanningControls(false);
 
         updatePageInformation();
 
@@ -912,7 +1093,9 @@ async function scanDocument() {
 }
 
 
-/* ---------- 19. PAGE THUMBNAIL ---------- */
+/* ==========================================
+   20. PAGE THUMBNAILS
+   ========================================== */
 
 function createPageThumbnail(page, index) {
 
@@ -930,12 +1113,15 @@ function createPageThumbnail(page, index) {
     `;
 
     if (page.id === scannerState.activePageId) {
+
         card.style.border = "2px solid #4169e1";
+
     }
 
     const preview = document.createElement("button");
 
     preview.type = "button";
+
     preview.style.cssText = `
         width:100%;
         padding:0;
@@ -947,6 +1133,7 @@ function createPageThumbnail(page, index) {
     const image = document.createElement("img");
 
     image.src = page.url;
+
     image.alt = `Scanned page ${index + 1}`;
 
     image.style.cssText = `
@@ -976,7 +1163,9 @@ function createPageThumbnail(page, index) {
     const remove = document.createElement("button");
 
     remove.type = "button";
+
     remove.textContent = "×";
+
     remove.title = "Delete page";
 
     remove.style.cssText = `
@@ -1000,7 +1189,9 @@ function createPageThumbnail(page, index) {
 }
 
 
-/* ---------- 20. PAGE LIST ---------- */
+/* ==========================================
+   21. RENDER PAGES
+   ========================================== */
 
 function renderPages() {
 
@@ -1033,9 +1224,13 @@ function renderPages() {
 }
 
 
-/* ---------- 21. PAGE SELECTION ---------- */
+/* ==========================================
+   22. PAGE SELECTION
+   ========================================== */
 
 async function selectPage(pageId) {
+
+    if (scannerState.isScanning) return;
 
     const page = scannerState.pages.find(
         item => item.id === pageId
@@ -1044,6 +1239,7 @@ async function selectPage(pageId) {
     if (!page) return;
 
     stopCamera();
+
     clearPendingSource();
 
     try {
@@ -1054,12 +1250,11 @@ async function selectPage(pageId) {
 
         renderPages();
 
-        elements.scanNowBtn.disabled = true;
-        elements.retakeBtn.disabled = true;
+        setScanningControls(false);
 
         setStatus(
             `Page ${scannerState.pages.indexOf(page) + 1}`,
-            `${page.width} × ${page.height} · ${page.mode.toUpperCase()}`
+            `${page.width} × ${page.height} pixels · ${page.mode.toUpperCase()}`
         );
 
     } catch (error) {
@@ -1069,12 +1264,17 @@ async function selectPage(pageId) {
         showToast("Unable to display selected page.");
 
     }
+
 }
 
 
-/* ---------- 22. REMOVE PAGE ---------- */
+/* ==========================================
+   23. REMOVE PAGE
+   ========================================== */
 
 function removePage(pageId) {
+
+    if (scannerState.isScanning) return;
 
     const index = scannerState.pages.findIndex(
         page => page.id === pageId
@@ -1089,7 +1289,9 @@ function removePage(pageId) {
     releaseTemporaryUrl(page.url);
 
     if (window.AnnotationEngine) {
+
         window.AnnotationEngine.removePage(pageId);
+
     }
 
     if (scannerState.activePageId === pageId) {
@@ -1109,23 +1311,27 @@ function removePage(pageId) {
 
             resetPreviewElements();
 
-            elements.retakeBtn.disabled = true;
-            elements.scanNowBtn.disabled = true;
-
-            setStatus("Ready to Scan", "Waiting for document");
+            setStatus(
+                "Ready to Scan",
+                "Waiting for document"
+            );
 
         }
 
     }
 
     renderPages();
+
     updatePageInformation();
 
     showToast("Page removed.");
+
 }
 
 
-/* ---------- 23. REORDER PAGES ---------- */
+/* ==========================================
+   24. REORDER PAGES
+   ========================================== */
 
 function movePage(pageId, direction) {
 
@@ -1148,18 +1354,39 @@ function movePage(pageId, direction) {
     scannerState.pages.splice(nextIndex, 0, page);
 
     renderPages();
+
     updatePageInformation();
+
 }
 
 
-/* ---------- 24. RESET PREVIEW ---------- */
+/* ==========================================
+   25. ADD PAGE
+   ========================================== */
+
+function addPage() {
+
+    if (scannerState.isScanning) return;
+
+    resetCurrentPreview();
+
+    startCamera();
+
+}
+
+
+/* ==========================================
+   26. RESET PREVIEW
+   ========================================== */
 
 function resetPreviewElements() {
 
     elements.scanImage.removeAttribute("src");
+
     elements.scanImage.hidden = true;
 
     elements.paperPlaceholder.hidden = false;
+
     elements.paperSheet.style.background = "white";
 
     elements.cameraVideo.hidden = true;
@@ -1177,6 +1404,7 @@ function resetPreviewElements() {
             elements.annotationCanvas.width,
             elements.annotationCanvas.height
         );
+
     }
 
 }
@@ -1184,7 +1412,10 @@ function resetPreviewElements() {
 
 function resetCurrentPreview() {
 
+    if (scannerState.isScanning) return;
+
     stopCamera();
+
     clearPendingSource();
 
     scannerState.activePageId = null;
@@ -1192,6 +1423,7 @@ function resetCurrentPreview() {
     resetPreviewElements();
 
     elements.scanNowBtn.disabled = true;
+
     elements.retakeBtn.disabled = true;
 
     setStatus(
@@ -1209,22 +1441,13 @@ function retakeDocument() {
     resetCurrentPreview();
 
     showToast("Ready for another scan.");
+
 }
 
 
-/* ---------- 25. ADD PAGE ---------- */
-
-function addPage() {
-
-    if (scannerState.isScanning) return;
-
-    resetCurrentPreview();
-
-    startCamera();
-}
-
-
-/* ---------- 26. UPDATE PAGE COUNTERS ---------- */
+/* ==========================================
+   27. UPDATE COUNTERS
+   ========================================== */
 
 function updatePageInformation() {
 
@@ -1235,31 +1458,40 @@ function updatePageInformation() {
 
     elements.exportPageCount.textContent = total;
 
-    elements.addPageBtn.disabled = total === 0;
+    elements.addPageBtn.disabled =
+        total === 0 || scannerState.isScanning;
 
     elements.exportPdfBtn.disabled =
-        total === 0 || !!workerJob;
+        total === 0 || scannerState.isScanning;
 
 }
 
 
-/* ---------- 27. RESET COMPLETE SESSION ---------- */
+/* ==========================================
+   28. RESET COMPLETE SESSION
+   ========================================== */
 
 function resetSession() {
 
     if (scannerState.isScanning) {
-        showToast("Wait for the current scan to finish.");
+
+        showToast("Wait for the scan to finish.");
+
         return;
     }
 
     stopCamera();
+
+    stopScanAnimation();
 
     clearPendingSource();
 
     scannerState.pages.forEach(page => {
 
         if (window.AnnotationEngine) {
+
             window.AnnotationEngine.removePage(page.id);
+
         }
 
     });
@@ -1271,34 +1503,46 @@ function resetSession() {
     scannerState.nextPageId = 1;
 
     scannerState.objectUrls.forEach(url => {
+
         URL.revokeObjectURL(url);
+
     });
 
     scannerState.objectUrls.clear();
 
     if (window.AnnotationEngine) {
+
         window.AnnotationEngine.clearAll();
+
     }
 
     resetPreviewElements();
 
     renderPages();
+
     updatePageInformation();
 
     elements.scanNowBtn.disabled = true;
+
     elements.retakeBtn.disabled = true;
 
     elements.pdfFileSize.textContent = "--";
 
     setScanMode("color", false);
 
-    setStatus("Ready to Scan", "Waiting for document");
+    setStatus(
+        "Ready to Scan",
+        "Waiting for document"
+    );
 
-    showToast("Session cleared.");
+    showToast("Session cleared successfully.");
+
 }
 
 
-/* ---------- 28. EVENT LISTENERS ---------- */
+/* ==========================================
+   29. EVENT LISTENERS
+   ========================================== */
 
 function attachEventListeners() {
 
@@ -1345,7 +1589,9 @@ function attachEventListeners() {
 }
 
 
-/* ---------- 29. PUBLIC API ---------- */
+/* ==========================================
+   30. PUBLIC APPLICATION API
+   ========================================== */
 
 window.DocsScanner = {
 
@@ -1354,35 +1600,49 @@ window.DocsScanner = {
     elements,
 
     showToast,
+
     setStatus,
 
     startCamera,
+
     stopCamera,
 
     scanDocument,
+
     handleImageUpload,
 
     setScanMode,
 
+    startScanAnimation,
+
+    stopScanAnimation,
+
+    runBackgroundScan,
+
     renderPages,
+
     selectPage,
+
     removePage,
+
     movePage,
 
     updatePageInformation,
 
     resetCurrentPreview,
+
     resetSession,
 
     createTemporaryUrl,
-    releaseTemporaryUrl,
 
-    runBackgroundScan
+    releaseTemporaryUrl
 
 };
 
 
-/* ---------- 30. INITIALIZE ---------- */
+/* ==========================================
+   31. INITIALIZE APPLICATION
+   ========================================== */
 
 function initializeScanner() {
 
@@ -1394,17 +1654,15 @@ function initializeScanner() {
 
     updatePageInformation();
 
+    stopScanAnimation();
+
     setStatus(
         "Ready to Scan",
         "Waiting for document"
     );
 
-    if (elements.scanBeam) {
-        elements.scanBeam.style.animation = "none";
-    }
-
     console.log(
-        "Docs Scanner initialized with background processing."
+        "Docs Scanner initialized successfully."
     );
 
 }
@@ -1413,16 +1671,33 @@ function initializeScanner() {
 initializeScanner();
 
 
-/* ---------- 31. CLEANUP ---------- */
+/* ==========================================
+   32. CLEANUP WHEN LEAVING
+   ========================================== */
 
 window.addEventListener("pagehide", () => {
 
     stopCamera();
 
+    stopScanAnimation();
+
+    if (workerJob) {
+
+        clearTimeout(workerJob.timeout);
+
+        workerJob.reject(
+            new Error("Page is being closed.")
+        );
+
+        workerJob = null;
+    }
+
     destroyScanWorker();
 
     scannerState.objectUrls.forEach(url => {
+
         URL.revokeObjectURL(url);
+
     });
 
     scannerState.objectUrls.clear();
@@ -1430,4 +1705,6 @@ window.addEventListener("pagehide", () => {
 });
 
 
-console.log("Docs Scanner Worker Controller loaded.");
+console.log(
+    "Docs Scanner initialized with continuous Worker scanning."
+);
