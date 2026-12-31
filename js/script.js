@@ -1,11 +1,11 @@
-
 /* ==========================================
    DOCS SCANNER
    Main Application Controller
-   Vanilla JavaScript
+   Integrated Scanning Workflow
    ========================================== */
 
 "use strict";
+
 
 /* ---------- 1. DOM ELEMENTS ---------- */
 
@@ -26,6 +26,8 @@ const elements = {
     paperPlaceholder: document.getElementById("paperPlaceholder"),
     scanImage: document.getElementById("scanImage"),
     scanBeam: document.getElementById("scanBeam"),
+    scanCanvas: document.getElementById("scanCanvas"),
+    annotationCanvas: document.getElementById("annotationCanvas"),
 
     scanStatus: document.getElementById("scanStatus"),
     detectionStatus: document.getElementById("detectionStatus"),
@@ -59,26 +61,50 @@ const scannerState = {
 };
 
 
-/* ---------- 3. VALIDATE APPLICATION ---------- */
+/* ---------- 3. VALIDATE DEPENDENCIES ---------- */
 
 function validateElements() {
-    const requiredElements = [
+
+    const required = [
         "startCameraBtn",
         "imageInput",
         "scanNowBtn",
         "cameraVideo",
         "paperSheet",
-        "scanImage"
+        "paperPlaceholder",
+        "scanImage",
+        "pageList",
+        "exportPdfBtn"
     ];
 
-    const missing = requiredElements.filter(
-        id => !elements[id]
+    const missing = required.filter(
+        name => !elements[name]
     );
 
-    if (missing.length > 0) {
+    if (missing.length) {
+
         console.error(
-            "Docs Scanner: Missing HTML elements:",
+            "Missing HTML elements:",
             missing
+        );
+
+        return false;
+    }
+
+    const dependencies = [
+        "DocumentDetection",
+        "ImageProcessing"
+    ];
+
+    const missingEngines = dependencies.filter(
+        name => !window[name]
+    );
+
+    if (missingEngines.length) {
+
+        console.error(
+            "Missing scanning engines:",
+            missingEngines
         );
 
         return false;
@@ -90,9 +116,10 @@ function validateElements() {
 
 /* ---------- 4. NOTIFICATIONS ---------- */
 
-let toastTimer = null;
+let toastTimer;
 
-function showToast(message, duration = 2800) {
+function showToast(message, duration = 3000) {
+
     const toast = elements.toastMessage;
 
     if (!toast) return;
@@ -110,24 +137,36 @@ function showToast(message, duration = 2800) {
 
 /* ---------- 5. STATUS MANAGEMENT ---------- */
 
-function setStatus(message, detectionMessage = "") {
-    if (elements.scanStatus) {
-        elements.scanStatus.innerHTML = `
-            <span class="status-dot"></span>
-            ${message}
-        `;
+function setStatus(message, detail = "") {
+
+    const status = elements.scanStatus;
+
+    if (status) {
+
+        const dot = document.createElement("span");
+
+        dot.className = "status-dot";
+
+        status.replaceChildren(
+            dot,
+            document.createTextNode(message)
+        );
     }
 
-    if (elements.detectionStatus && detectionMessage) {
-        elements.detectionStatus.textContent =
-            detectionMessage;
+    if (elements.detectionStatus && detail) {
+        elements.detectionStatus.textContent = detail;
     }
 }
 
 
-/* ---------- 6. OBJECT URL MANAGEMENT ---------- */
+/* ---------- 6. TEMPORARY URL MANAGEMENT ---------- */
 
 function createTemporaryUrl(blob) {
+
+    if (!(blob instanceof Blob)) {
+        throw new Error("Invalid image data.");
+    }
+
     const url = URL.createObjectURL(blob);
 
     scannerState.objectUrls.add(url);
@@ -135,102 +174,21 @@ function createTemporaryUrl(blob) {
     return url;
 }
 
+
 function releaseTemporaryUrl(url) {
+
     if (!url) return;
 
     if (scannerState.objectUrls.has(url)) {
+
         URL.revokeObjectURL(url);
+
         scannerState.objectUrls.delete(url);
     }
 }
 
 
 /* ---------- 7. CAMERA MANAGEMENT ---------- */
-
-async function startCamera() {
-
-    if (!navigator.mediaDevices?.getUserMedia) {
-        showToast(
-            "Camera is not supported in this browser. Please upload an image."
-        );
-        return;
-    }
-
-    stopCamera();
-
-    try {
-        setStatus("Opening Camera", "Requesting camera access");
-
-        const stream = await navigator.mediaDevices.getUserMedia({
-            audio: false,
-
-            video: {
-                facingMode: {
-                    ideal: "environment"
-                },
-
-                width: {
-                    ideal: 1920
-                },
-
-                height: {
-                    ideal: 1080
-                }
-            }
-        });
-
-        scannerState.cameraStream = stream;
-        scannerState.cameraActive = true;
-
-        elements.cameraVideo.srcObject = stream;
-        elements.cameraVideo.hidden = false;
-
-        await elements.cameraVideo.play();
-
-        // Reveal live camera through the A4 guide.
-        elements.paperSheet.style.background = "transparent";
-
-        elements.paperPlaceholder.hidden = true;
-        elements.scanImage.hidden = true;
-
-        elements.scanNowBtn.disabled = false;
-        elements.retakeBtn.disabled = false;
-
-        elements.scanStage.classList.remove("is-scanning");
-
-        setStatus(
-            "Camera Active",
-            "Position the A4 document inside the scanning guide"
-        );
-
-        showToast("Camera is ready.");
-
-    } catch (error) {
-
-        console.error("Camera error:", error);
-
-        scannerState.cameraActive = false;
-        scannerState.cameraStream = null;
-
-        elements.cameraVideo.hidden = true;
-
-        elements.paperSheet.style.background = "white";
-
-        setStatus(
-            "Camera Unavailable",
-            "Upload an image to continue"
-        );
-
-        if (error.name === "NotAllowedError") {
-            showToast("Camera permission was denied.");
-        } else if (error.name === "NotFoundError") {
-            showToast("No camera was found on this device.");
-        } else {
-            showToast("Unable to open camera. Please try uploading an image.");
-        }
-    }
-}
-
 
 function stopCamera() {
 
@@ -239,28 +197,130 @@ function stopCamera() {
         scannerState.cameraStream
             .getTracks()
             .forEach(track => track.stop());
-
-        scannerState.cameraStream = null;
     }
 
+    scannerState.cameraStream = null;
     scannerState.cameraActive = false;
 
-    if (elements.cameraVideo) {
-        elements.cameraVideo.pause();
-        elements.cameraVideo.srcObject = null;
-        elements.cameraVideo.hidden = true;
+    elements.cameraVideo.pause();
+
+    elements.cameraVideo.srcObject = null;
+    elements.cameraVideo.hidden = true;
+}
+
+
+async function startCamera() {
+
+    if (
+        !navigator.mediaDevices ||
+        !navigator.mediaDevices.getUserMedia
+    ) {
+
+        showToast(
+            "Camera unavailable. Please upload an image."
+        );
+
+        return;
+    }
+
+    stopCamera();
+    clearPendingSource();
+
+    elements.scanImage.hidden = true;
+    elements.paperPlaceholder.hidden = true;
+
+    elements.paperSheet.style.background = "transparent";
+    elements.cameraVideo.hidden = false;
+
+    setStatus(
+        "Opening Camera",
+        "Waiting for camera permission"
+    );
+
+    try {
+
+        const stream =
+            await navigator.mediaDevices.getUserMedia({
+
+                audio: false,
+
+                video: {
+                    facingMode: {
+                        ideal: "environment"
+                    },
+
+                    width: {
+                        ideal: 1920
+                    },
+
+                    height: {
+                        ideal: 1080
+                    }
+                }
+
+            });
+
+        scannerState.cameraStream = stream;
+        scannerState.cameraActive = true;
+
+        elements.cameraVideo.srcObject = stream;
+
+        await elements.cameraVideo.play();
+
+        elements.scanNowBtn.disabled = false;
+        elements.retakeBtn.disabled = false;
+
+        setStatus(
+            "Camera Active",
+            "Position the complete A4 paper inside the frame"
+        );
+
+        showToast("Camera is ready.");
+
+    } catch (error) {
+
+        console.error("Camera error:", error);
+
+        stopCamera();
+
+        elements.paperSheet.style.background = "white";
+        elements.paperPlaceholder.hidden = false;
+
+        elements.scanNowBtn.disabled = true;
+
+        setStatus(
+            "Camera Unavailable",
+            "Try uploading a document image"
+        );
+
+        if (error.name === "NotAllowedError") {
+
+            showToast("Camera permission denied.");
+
+        } else if (error.name === "NotFoundError") {
+
+            showToast("No camera found.");
+
+        } else {
+
+            showToast(
+                "Unable to open camera. Check browser permissions."
+            );
+
+        }
+
     }
 }
 
 
 /* ---------- 8. CAMERA CAPTURE ---------- */
 
-function captureCameraFrame() {
+async function captureCameraFrame() {
 
     const video = elements.cameraVideo;
 
     if (!video.videoWidth || !video.videoHeight) {
-        throw new Error("Camera image is not ready.");
+        throw new Error("Camera is not ready.");
     }
 
     const canvas = document.createElement("canvas");
@@ -273,7 +333,7 @@ function captureCameraFrame() {
     });
 
     if (!context) {
-        throw new Error("Unable to initialize image capture.");
+        throw new Error("Camera capture failed.");
     }
 
     context.drawImage(
@@ -289,7 +349,11 @@ function captureCameraFrame() {
         canvas.toBlob(blob => {
 
             if (!blob) {
-                reject(new Error("Camera capture failed."));
+
+                reject(
+                    new Error("Unable to capture camera image.")
+                );
+
                 return;
             }
 
@@ -301,76 +365,115 @@ function captureCameraFrame() {
 }
 
 
-/* ---------- 9. IMAGE LOADING ---------- */
+/* ---------- 9. SOURCE MANAGEMENT ---------- */
 
-function loadImageDimensions(url) {
+function clearPendingSource() {
 
-    return new Promise((resolve, reject) => {
+    if (scannerState.currentSource?.url) {
 
-        const image = new Image();
+        releaseTemporaryUrl(
+            scannerState.currentSource.url
+        );
+    }
 
-        image.onload = () => {
-
-            resolve({
-                width: image.naturalWidth,
-                height: image.naturalHeight
-            });
-
-        };
-
-        image.onerror = () => {
-            reject(new Error("Unable to read the image."));
-        };
-
-        image.src = url;
-    });
+    scannerState.currentSource = null;
 }
 
+
+function resetPreviewElements() {
+
+    elements.scanImage.removeAttribute("src");
+    elements.scanImage.hidden = true;
+
+    elements.paperPlaceholder.hidden = false;
+    elements.paperSheet.style.background = "white";
+
+    elements.cameraVideo.hidden = true;
+
+    if (elements.annotationCanvas) {
+
+        elements.annotationCanvas.hidden = true;
+
+        const context =
+            elements.annotationCanvas.getContext("2d");
+
+        if (context) {
+
+            context.clearRect(
+                0,
+                0,
+                elements.annotationCanvas.width,
+                elements.annotationCanvas.height
+            );
+        }
+    }
+
+}
+
+
+/* ---------- 10. IMAGE UPLOAD ---------- */
 
 async function handleImageUpload(event) {
 
     const file = event.target.files?.[0];
 
-    // Allow selecting the same file again.
+    // Allow the same image to be selected again.
     event.target.value = "";
 
     if (!file) return;
 
     if (!file.type.startsWith("image/")) {
+
         showToast("Please select a valid image.");
+
         return;
     }
 
-    stopCamera();
+    if (file.size === 0) {
+
+        showToast("The selected image is empty.");
+
+        return;
+    }
 
     try {
 
+        stopCamera();
+        clearPendingSource();
+
         const url = createTemporaryUrl(file);
 
-        const dimensions = await loadImageDimensions(url);
+        const bitmap = await createImageBitmap(file, {
+            imageOrientation: "from-image"
+        });
+
+        const width = bitmap.width;
+        const height = bitmap.height;
+
+        bitmap.close();
 
         scannerState.currentSource = {
-            url,
             blob: file,
-            width: dimensions.width,
-            height: dimensions.height,
+            url,
+            width,
+            height,
             sourceType: "upload"
         };
 
         elements.scanImage.src = url;
-
         elements.scanImage.style.objectFit = "contain";
-        elements.scanImage.hidden = false;
 
+        elements.scanImage.hidden = false;
         elements.paperPlaceholder.hidden = true;
+
         elements.paperSheet.style.background = "white";
 
         elements.scanNowBtn.disabled = false;
         elements.retakeBtn.disabled = false;
 
         setStatus(
-            "Image Loaded",
-            `${dimensions.width} × ${dimensions.height} pixels`
+            "Image Uploaded",
+            `${width} × ${height} pixels · Ready for A4 detection`
         );
 
         showToast("Image uploaded successfully.");
@@ -379,17 +482,23 @@ async function handleImageUpload(event) {
 
         console.error(error);
 
-        showToast("Unable to load this image.");
+        clearPendingSource();
+
+        showToast(
+            "Unable to read this image. Try another image."
+        );
 
     }
 }
 
 
-/* ---------- 10. SCAN MODE ---------- */
+/* ---------- 11. SCAN MODE ---------- */
 
-function setScanMode(mode) {
+function setScanMode(mode, notify = true) {
 
-    if (!["color", "bw"].includes(mode)) return;
+    if (!["color", "bw"].includes(mode)) {
+        return;
+    }
 
     scannerState.mode = mode;
 
@@ -403,15 +512,18 @@ function setScanMode(mode) {
         mode === "bw"
     );
 
-    showToast(
-        mode === "color"
-            ? "Color scan selected."
-            : "Black & White scan selected."
-    );
+    if (notify) {
+
+        showToast(
+            mode === "color"
+                ? "Color scanning selected."
+                : "Black & White scanning selected."
+        );
+    }
 }
 
 
-/* ---------- 11. SCAN ANIMATION ---------- */
+/* ---------- 12. SCANNER ANIMATION ---------- */
 
 function playScanAnimation() {
 
@@ -420,24 +532,27 @@ function playScanAnimation() {
         const stage = elements.scanStage;
         const beam = elements.scanBeam;
 
-        if (!beam) {
+        if (!beam || !stage) {
             resolve();
             return;
         }
 
-        stage.classList.add("is-scanning");
+        let finished = false;
 
-        beam.style.animation = "none";
-
-        // Restart animation from the top.
-        void beam.offsetWidth;
-
-        beam.style.animation =
-            "scanSweep 1.8s ease-in-out 2 alternate forwards";
-
-        beam.style.opacity = "1";
+        let fallbackTimer;
 
         const finish = () => {
+
+            if (finished) return;
+
+            finished = true;
+
+            clearTimeout(fallbackTimer);
+
+            beam.removeEventListener(
+                "animationend",
+                finish
+            );
 
             stage.classList.remove("is-scanning");
 
@@ -447,120 +562,411 @@ function playScanAnimation() {
             resolve();
         };
 
+        stage.classList.add("is-scanning");
+
+        beam.style.animation = "none";
+
+        // Restart the vertical scanning animation.
+        void beam.offsetWidth;
+
+        beam.style.animation =
+            "scanSweep 1.8s ease-in-out 2 alternate forwards";
+
+        beam.style.opacity = "1";
+
         beam.addEventListener(
             "animationend",
-            finish,
-            { once: true }
+            finish
         );
 
-        // Safety fallback if animation is interrupted.
-        setTimeout(finish, 4300);
+        fallbackTimer = setTimeout(finish, 4500);
 
     });
 }
 
 
-/* ---------- 12. CREATE SCANNED PAGE ---------- */
+/* ---------- 13. WAIT FOR NEXT FRAME ---------- */
+
+function nextFrame() {
+
+    return new Promise(resolve => {
+        requestAnimationFrame(resolve);
+    });
+}
+
+
+/* ---------- 14. UPDATE WORKSPACE IMAGE ---------- */
+
+async function displayPage(page) {
+
+    scannerState.activePageId = page.id;
+
+    elements.scanImage.src = page.url;
+
+    elements.scanImage.style.objectFit = "fill";
+
+    elements.scanImage.hidden = false;
+    elements.paperPlaceholder.hidden = true;
+
+    elements.paperSheet.style.background = "white";
+
+    await elements.scanImage.decode();
+
+    if (window.AnnotationEngine) {
+
+        window.AnnotationEngine.activateCurrentPage();
+    }
+
+}
+
+
+/* ---------- 15. MAIN SCANNING ENGINE ---------- */
 
 async function scanDocument() {
 
     if (scannerState.isScanning) return;
 
+    if (
+        !scannerState.cameraActive &&
+        !scannerState.currentSource
+    ) {
+
+        showToast(
+            "Open the camera or upload an image first."
+        );
+
+        return;
+    }
+
     scannerState.isScanning = true;
 
     elements.scanNowBtn.disabled = true;
 
-    let source = scannerState.currentSource;
+    let inputBlob = null;
 
     try {
 
-        // Capture a fresh image when camera is active.
+        /* STEP 1: GET SOURCE IMAGE */
+
+        setStatus(
+            "Capturing Document",
+            "Preparing original image"
+        );
+
         if (scannerState.cameraActive) {
 
-            setStatus("Capturing", "Capturing camera image");
+            inputBlob = await captureCameraFrame();
 
-            const blob = await captureCameraFrame();
+        } else {
 
-            const url = createTemporaryUrl(blob);
-
-            source = {
-                url,
-                blob,
-                width: elements.cameraVideo.videoWidth,
-                height: elements.cameraVideo.videoHeight,
-                sourceType: "camera"
-            };
+            inputBlob = scannerState.currentSource.blob;
 
         }
 
-        if (!source) {
-            showToast("Open the camera or upload an image first.");
+        if (!(inputBlob instanceof Blob)) {
+            throw new Error("Invalid document image.");
+        }
+
+
+        /* STEP 2: DOCUMENT DETECTION */
+
+        setStatus(
+            "Detecting A4 Paper",
+            "Finding paper boundaries and four corners"
+        );
+
+        await nextFrame();
+
+        const detection =
+            await window.DocumentDetection.detectA4(inputBlob);
+
+        if (!detection.detected) {
+
+            setStatus(
+                "Document Not Detected",
+                detection.message
+            );
+
+            showToast(
+                "A4 paper not detected. Place the complete paper on a contrasting background and try again.",
+                4500
+            );
+
+            if (scannerState.cameraActive) {
+                elements.scanNowBtn.disabled = false;
+            } else {
+                elements.scanNowBtn.disabled = false;
+            }
+
             return;
         }
 
-        setStatus("Scanning", "Processing document preview");
+
+        /* STEP 3: SHOW DETECTION RESULT */
+
+        setStatus(
+            "Document Detected",
+            `${detection.orientation.toUpperCase()} · Confidence ${(detection.confidence * 100).toFixed(0)}%`
+        );
+
+        await nextFrame();
+
+
+        /* STEP 4: SCAN ANIMATION */
+
+        setStatus(
+            "Scanning Document",
+            "Correcting perspective and cropping paper"
+        );
 
         await playScanAnimation();
 
-        // Preserve source temporarily.
-        scannerState.currentSource = source;
 
-        elements.scanImage.src = source.url;
-        elements.scanImage.style.objectFit = "contain";
-        elements.scanImage.hidden = false;
+        /* STEP 5: IMAGE PROCESSING */
 
-        elements.paperPlaceholder.hidden = true;
-        elements.paperSheet.style.background = "white";
+        setStatus(
+            "Enhancing Document",
+            scannerState.mode === "color"
+                ? "Applying Color Scan processing"
+                : "Applying Black & White processing"
+        );
 
-        stopCamera();
+        await nextFrame();
 
-        // Keep the actual page in browser memory.
+        const result =
+            await window.ImageProcessing.processDocument(
+                inputBlob,
+                detection,
+                scannerState.mode
+            );
+
+        if (!result.success || !(result.blob instanceof Blob)) {
+
+            throw new Error(
+                "Document image processing failed."
+            );
+        }
+
+
+        /* STEP 6: CREATE TEMPORARY OUTPUT URL */
+
+        const outputUrl =
+            createTemporaryUrl(result.blob);
+
+
+        /* STEP 7: CREATE PAGE */
+
         const page = {
+
             id: scannerState.nextPageId++,
-            blob: source.blob,
-            url: source.url,
+
+            blob: result.blob,
+
+            processedBlob: result.blob,
+
+            url: outputUrl,
+
+            width: result.width,
+
+            height: result.height,
+
             mode: scannerState.mode,
-            width: source.width,
-            height: source.height,
+
+            orientation: detection.orientation,
+
+            detection: {
+                confidence: detection.confidence,
+                corners: detection.corners
+            },
+
             timestamp: Date.now()
+
         };
+
+
+        /* STEP 8: ADD TO PAGE LIST */
 
         scannerState.pages.push(page);
 
-        scannerState.activePageId = page.id;
+        scannerState.currentSource = null;
+
+        // Original uploaded image is no longer needed.
+        if (scannerState.cameraActive) {
+            stopCamera();
+        }
+
+        // Release the uploaded source URL, if present.
+        clearPendingSource();
+
+
+        /* STEP 9: DISPLAY FINAL SCAN */
+
+        await displayPage(page);
 
         renderPages();
+
         updatePageInformation();
 
+        elements.scanNowBtn.disabled = true;
+        elements.retakeBtn.disabled = false;
         elements.addPageBtn.disabled = false;
+        elements.exportPdfBtn.disabled = false;
+
+
+        /* STEP 10: COMPLETION */
+
+        const fileSize = window.ScannerUtils
+            ? window.ScannerUtils.formatBytes(result.size)
+            : `${result.size} Bytes`;
 
         setStatus(
-            "Scan Captured",
-            "Page captured - automatic processing engine will be applied next"
+            "Scan Complete",
+            `A4 ${detection.orientation} · ${fileSize} · ${scannerState.mode.toUpperCase()}`
         );
 
-        showToast("Page captured successfully.");
+        showToast("Document scanned successfully.");
 
     } catch (error) {
 
-        console.error("Scan error:", error);
+        console.error(
+            "Scanning pipeline error:",
+            error
+        );
 
-        setStatus("Scan Failed", "Please try again");
+        setStatus(
+            "Scanning Failed",
+            error.message
+        );
 
-        showToast("Unable to capture the document.");
+        showToast(
+            error.message || "Unable to scan document.",
+            4500
+        );
+
+        elements.scanNowBtn.disabled =
+            !scannerState.cameraActive &&
+            !scannerState.currentSource;
 
     } finally {
 
         scannerState.isScanning = false;
 
-        elements.scanNowBtn.disabled =
-            !scannerState.currentSource;
+        updatePageInformation();
 
     }
+
 }
 
 
-/* ---------- 13. PAGE LIST ---------- */
+/* ---------- 16. PAGE THUMBNAIL ---------- */
+
+function createPageThumbnail(page, index) {
+
+    const card = document.createElement("div");
+
+    card.className = "page-card";
+
+    card.style.cssText = `
+        width: 95px;
+        padding: 7px;
+        border: 1px solid #e7eaf0;
+        border-radius: 9px;
+        background: white;
+        text-align: center;
+    `;
+
+    if (page.id === scannerState.activePageId) {
+
+        card.style.border = "2px solid #4169e1";
+
+    }
+
+    const preview = document.createElement("button");
+
+    preview.type = "button";
+
+    preview.setAttribute(
+        "aria-label",
+        `Select page ${index + 1}`
+    );
+
+    preview.style.cssText = `
+        width: 100%;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        cursor: pointer;
+    `;
+
+    const image = document.createElement("img");
+
+    image.src = page.url;
+    image.alt = `Scanned page ${index + 1}`;
+
+    image.style.cssText = `
+        width: 100%;
+        height: 108px;
+        object-fit: contain;
+        display: block;
+    `;
+
+    const label = document.createElement("span");
+
+    label.textContent = `Page ${index + 1}`;
+
+    label.style.cssText = `
+        display: block;
+        margin-top: 7px;
+        font-size: 10px;
+        font-weight: 650;
+        color: #758096;
+    `;
+
+    preview.append(image, label);
+
+    preview.addEventListener("click", () => {
+        selectPage(page.id);
+    });
+
+    const controls = document.createElement("div");
+
+    controls.style.cssText = `
+        display: flex;
+        justify-content: center;
+        gap: 5px;
+        margin-top: 8px;
+    `;
+
+    const remove = document.createElement("button");
+
+    remove.type = "button";
+    remove.textContent = "×";
+
+    remove.title = "Delete page";
+
+    remove.style.cssText = `
+        width: 28px;
+        height: 25px;
+        color: #d64b4b;
+        background: #fff0f0;
+        border: 0;
+        border-radius: 5px;
+        cursor: pointer;
+    `;
+
+    remove.addEventListener("click", () => {
+        removePage(page.id);
+    });
+
+    controls.append(remove);
+
+    card.append(preview, controls);
+
+    return card;
+}
+
+
+/* ---------- 17. RENDER PAGE LIST ---------- */
 
 function renderPages() {
 
@@ -573,6 +979,7 @@ function renderPages() {
         const empty = document.createElement("div");
 
         empty.className = "empty-pages";
+
         empty.textContent =
             "Your scanned pages will appear here.";
 
@@ -583,115 +990,163 @@ function renderPages() {
 
     scannerState.pages.forEach((page, index) => {
 
-        const item = document.createElement("button");
-
-        item.type = "button";
-        item.className = "page-thumbnail";
-
-        item.style.cssText = `
-            width: 82px;
-            padding: 7px;
-            background: white;
-            border: 1px solid #e7eaf0;
-            border-radius: 8px;
-            text-align: center;
-        `;
-
-        if (page.id === scannerState.activePageId) {
-            item.style.border = "2px solid #4169e1";
-        }
-
-        const image = document.createElement("img");
-
-        image.src = page.url;
-        image.alt = `Scanned page ${index + 1}`;
-
-        image.style.cssText = `
-            width: 100%;
-            height: 94px;
-            object-fit: contain;
-            display: block;
-        `;
-
-        const label = document.createElement("span");
-
-        label.textContent = `Page ${index + 1}`;
-
-        label.style.cssText = `
-            display: block;
-            margin-top: 6px;
-            font-size: 10px;
-            color: #758096;
-        `;
-
-        item.append(image, label);
-
-        item.addEventListener("click", () => {
-
-            scannerState.activePageId = page.id;
-            scannerState.currentSource = page;
-
-            elements.scanImage.src = page.url;
-            elements.scanImage.hidden = false;
-
-            elements.paperPlaceholder.hidden = true;
-
-            elements.scanNowBtn.disabled = false;
-            elements.retakeBtn.disabled = false;
-
-            setScanMode(page.mode);
-
-            renderPages();
-
-            setStatus(
-                `Page ${index + 1} Selected`,
-                `${page.width} × ${page.height} pixels`
-            );
-
-        });
-
-        container.appendChild(item);
+        container.appendChild(
+            createPageThumbnail(page, index)
+        );
 
     });
 
 }
 
 
-function updatePageInformation() {
+/* ---------- 18. SELECT PAGE ---------- */
 
-    const total = scannerState.pages.length;
+async function selectPage(pageId) {
 
-    elements.pageCount.textContent =
-        `${total} ${total === 1 ? "Page" : "Pages"}`;
+    const page = scannerState.pages.find(
+        item => item.id === pageId
+    );
 
-    elements.exportPageCount.textContent = total;
+    if (!page) return;
+
+    stopCamera();
+    clearPendingSource();
+
+    try {
+
+        await displayPage(page);
+
+        setScanMode(page.mode, false);
+
+        renderPages();
+
+        elements.scanNowBtn.disabled = true;
+        elements.retakeBtn.disabled = true;
+        elements.addPageBtn.disabled = false;
+
+        setStatus(
+            `Page ${scannerState.pages.indexOf(page) + 1}`,
+            `${page.width} × ${page.height} pixels · ${page.mode.toUpperCase()}`
+        );
+
+    } catch (error) {
+
+        console.error(error);
+
+        showToast("Unable to display selected page.");
+
+    }
+
 }
 
 
-/* ---------- 14. ADD PAGE ---------- */
+/* ---------- 19. REMOVE PAGE ---------- */
+
+function removePage(pageId) {
+
+    const index = scannerState.pages.findIndex(
+        page => page.id === pageId
+    );
+
+    if (index === -1) return;
+
+    const page = scannerState.pages[index];
+
+    scannerState.pages.splice(index, 1);
+
+    releaseTemporaryUrl(page.url);
+
+    if (window.AnnotationEngine) {
+        window.AnnotationEngine.removePage(pageId);
+    }
+
+    if (scannerState.activePageId === pageId) {
+
+        scannerState.activePageId = null;
+
+        if (scannerState.pages.length > 0) {
+
+            selectPage(
+                scannerState.pages[
+                    Math.min(index, scannerState.pages.length - 1)
+                ].id
+            );
+
+        } else {
+
+            resetPreviewElements();
+
+            elements.scanNowBtn.disabled = true;
+            elements.retakeBtn.disabled = true;
+
+            setStatus(
+                "Ready to Scan",
+                "Waiting for document"
+            );
+
+        }
+
+    }
+
+    renderPages();
+    updatePageInformation();
+
+    showToast("Page removed.");
+}
+
+
+/* ---------- 20. REORDER PAGES ---------- */
+
+function movePage(pageId, direction) {
+
+    const index = scannerState.pages.findIndex(
+        page => page.id === pageId
+    );
+
+    const nextIndex = index + direction;
+
+    if (
+        index < 0 ||
+        nextIndex < 0 ||
+        nextIndex >= scannerState.pages.length
+    ) {
+        return;
+    }
+
+    const [page] = scannerState.pages.splice(index, 1);
+
+    scannerState.pages.splice(nextIndex, 0, page);
+
+    renderPages();
+    updatePageInformation();
+
+}
+
+
+/* ---------- 21. ADD NEW PAGE ---------- */
 
 function addPage() {
 
-    // Start a fresh capture session for the next page.
+    if (scannerState.isScanning) return;
+
     resetCurrentPreview();
 
     startCamera();
+
 }
 
 
-/* ---------- 15. RESET CURRENT PREVIEW ---------- */
+/* ---------- 22. RESET CURRENT PREVIEW ---------- */
 
 function resetCurrentPreview() {
 
     stopCamera();
 
-    scannerState.currentSource = null;
+    clearPendingSource();
 
-    elements.scanImage.removeAttribute("src");
-    elements.scanImage.hidden = true;
+    scannerState.activePageId = null;
 
-    elements.paperPlaceholder.hidden = false;
-    elements.paperSheet.style.background = "white";
+    resetPreviewElements();
 
     elements.scanNowBtn.disabled = true;
     elements.retakeBtn.disabled = true;
@@ -700,95 +1155,131 @@ function resetCurrentPreview() {
         "Ready to Scan",
         "Open camera or upload an image"
     );
+
 }
 
 
-/* ---------- 16. CLEAR COMPLETE SESSION ---------- */
+/* ---------- 23. RETAKE DOCUMENT ---------- */
+
+function retakeDocument() {
+
+    resetCurrentPreview();
+
+    showToast("Ready for another scan.");
+
+}
+
+
+/* ---------- 24. UPDATE COUNTERS ---------- */
+
+function updatePageInformation() {
+
+    const total = scannerState.pages.length;
+
+    const label =
+        `${total} ${total === 1 ? "Page" : "Pages"}`;
+
+    elements.pageCount.textContent = label;
+
+    elements.exportPageCount.textContent = total;
+
+    elements.addPageBtn.disabled = total === 0;
+
+    elements.exportPdfBtn.disabled = total === 0;
+
+}
+
+
+/* ---------- 25. CLEAR ALL SESSION DATA ---------- */
 
 function resetSession() {
 
     stopCamera();
 
+    clearPendingSource();
+
+    scannerState.pages.forEach(page => {
+
+        if (window.AnnotationEngine) {
+            window.AnnotationEngine.removePage(page.id);
+        }
+
+    });
+
     scannerState.pages = [];
-    scannerState.currentSource = null;
+
     scannerState.activePageId = null;
+
     scannerState.nextPageId = 1;
 
-    // Release every temporary image URL.
     scannerState.objectUrls.forEach(url => {
         URL.revokeObjectURL(url);
     });
 
     scannerState.objectUrls.clear();
 
-    resetCurrentPreview();
+    if (window.AnnotationEngine) {
+        window.AnnotationEngine.clearAll();
+    }
+
+    resetPreviewElements();
 
     renderPages();
     updatePageInformation();
 
-    elements.addPageBtn.disabled = true;
-    elements.exportPdfBtn.disabled = true;
+    elements.scanNowBtn.disabled = true;
+    elements.retakeBtn.disabled = true;
 
     elements.pdfFileSize.textContent = "--";
+
+    setScanMode("color", false);
 
     setStatus(
         "Ready to Scan",
         "Waiting for document"
     );
 
-    showToast("Scanning session cleared.");
+    showToast("Session cleared successfully.");
+
 }
 
 
-/* ---------- 17. RETAKE / RESET ---------- */
+/* ---------- 26. MODE BUTTON EVENTS ---------- */
 
-function retakeDocument() {
+function initializeModeButtons() {
 
-    resetCurrentPreview();
-
-    if (scannerState.pages.length > 0) {
-        scannerState.activePageId = null;
-        renderPages();
-    }
-
-    showToast("Ready for another scan.");
-}
-
-
-/* ---------- 18. ANNOTATION TOOL SELECTION ---------- */
-
-function initializeAnnotationToolbar() {
-
-    const toolButtons = document.querySelectorAll(
-        ".tool-button[data-tool]"
+    elements.colorModeBtn.addEventListener(
+        "click",
+        () => setScanMode("color")
     );
 
-    toolButtons.forEach(button => {
-
-        button.addEventListener("click", () => {
-
-            toolButtons.forEach(item => {
-                item.classList.remove("active");
-            });
-
-            button.classList.add("active");
-
-            const selectedTool = button.dataset.tool;
-
-            document.dispatchEvent(
-                new CustomEvent("scanner:annotation-tool", {
-                    detail: { tool: selectedTool }
-                })
-            );
-
-        });
-
-    });
+    elements.bwModeBtn.addEventListener(
+        "click",
+        () => setScanMode("bw")
+    );
 
 }
 
 
-/* ---------- 19. APPLICATION EVENTS ---------- */
+/* ---------- 27. ANNOTATION INTEGRATION ---------- */
+
+function initializeAnnotationEvents() {
+
+    if (!window.AnnotationEngine) {
+
+        console.warn(
+            "Annotation Engine not available."
+        );
+
+    }
+
+    // The annotation engine manages its own toolbar
+    // and drawing events. No duplicate listeners here.
+
+}
+
+
+/* ---------- 28. APPLICATION EVENTS ---------- */
 
 function attachEventListeners() {
 
@@ -800,16 +1291,6 @@ function attachEventListeners() {
     elements.imageInput.addEventListener(
         "change",
         handleImageUpload
-    );
-
-    elements.colorModeBtn.addEventListener(
-        "click",
-        () => setScanMode("color")
-    );
-
-    elements.bwModeBtn.addEventListener(
-        "click",
-        () => setScanMode("bw")
     );
 
     elements.scanNowBtn.addEventListener(
@@ -832,15 +1313,14 @@ function attachEventListeners() {
         resetSession
     );
 
-    initializeAnnotationToolbar();
+    initializeModeButtons();
+
+    initializeAnnotationEvents();
 
 }
 
 
-/* ---------- 20. PUBLIC SCANNER INTERFACE ---------- */
-
-// Other specialized JavaScript modules can access
-// this interface without creating a complex framework.
+/* ---------- 29. PUBLIC APPLICATION API ---------- */
 
 window.DocsScanner = {
 
@@ -849,39 +1329,50 @@ window.DocsScanner = {
     elements,
 
     showToast,
+
     setStatus,
 
     startCamera,
+
     stopCamera,
 
+    scanDocument,
+
+    handleImageUpload,
+
+    setScanMode,
+
     renderPages,
+
+    selectPage,
+
+    removePage,
+
+    movePage,
+
     updatePageInformation,
 
     resetCurrentPreview,
+
     resetSession,
 
     createTemporaryUrl,
+
     releaseTemporaryUrl
 
 };
 
 
-/* ---------- 21. INITIALIZE APPLICATION ---------- */
+/* ---------- 30. INITIALIZE APPLICATION ---------- */
 
 function initializeScanner() {
 
-    if (!validateElements()) {
-        return;
-    }
-
-    // Pause scanner animation until an actual scan starts.
-    if (elements.scanBeam) {
-        elements.scanBeam.style.animation = "none";
-    }
+    if (!validateElements()) return;
 
     attachEventListeners();
 
     renderPages();
+
     updatePageInformation();
 
     setStatus(
@@ -889,16 +1380,20 @@ function initializeScanner() {
         "Waiting for document"
     );
 
-    console.log("Docs Scanner initialized successfully.");
+    elements.scanBeam.style.animation = "none";
+
+    console.log(
+        "Docs Scanner initialized successfully."
+    );
 
 }
 
 
-// Start application after HTML is ready.
 initializeScanner();
 
 
-// Release camera and image resources when leaving the page.
+/* ---------- 31. CLEANUP ON PAGE EXIT ---------- */
+
 window.addEventListener("pagehide", () => {
 
     stopCamera();
@@ -910,3 +1405,6 @@ window.addEventListener("pagehide", () => {
     scannerState.objectUrls.clear();
 
 });
+
+
+console.log("Docs Scanner Main Controller loaded.");
